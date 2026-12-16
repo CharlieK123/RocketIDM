@@ -179,6 +179,8 @@ def train_and_validate(args):
         if saved_config != expected_config:
             raise ValueError("The checkpoint action table, timing, and architecture must match the training configuration")
         model.load_state_dict(checkpoint["model"])
+    if args.compile:
+        model.compile()
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
     groups = {"all": list(range(N_CLASSES)), "nexto": metadata["nexto_to_bin"], "added": metadata["added_ids"]}
     weights = np.maximum(train_set.counts, 1).astype(np.float64) ** -args.class_balance
@@ -200,6 +202,7 @@ def train_and_validate(args):
         "added_label_fraction": float(train_set.counts[groups["added"]].sum() / len(train_set)),
         "added_loss_weight_fraction": float(weighted_counts[groups["added"]].sum() / weighted_counts.sum()),
         "device": str(device),
+        "compiled": args.compile,
         "threads": args.threads,
         "train_episodes": [path.name for path in original_train_paths],
         "extra_train_episodes": [str(path) for path in train_paths[len(original_train_paths):]],

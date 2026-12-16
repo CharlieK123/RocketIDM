@@ -1,0 +1,1399 @@
+{
+  "checkpoint_epoch": 100,
+  "match_summaries": [
+    {
+      "seed": 311,
+      "blue": 3,
+      "orange": 8,
+      "decisions": 4500
+    },
+    {
+      "seed": 313,
+      "blue": 2,
+      "orange": 1,
+      "decisions": 4500
+    },
+    {
+      "seed": 317,
+      "blue": 5,
+      "orange": 7,
+      "decisions": 4500
+    },
+    {
+      "seed": 319,
+      "blue": 4,
+      "orange": 5,
+      "decisions": 4500
+    },
+    {
+      "seed": 323,
+      "blue": 4,
+      "orange": 2,
+      "decisions": 4500
+    },
+    {
+      "seed": 331,
+      "blue": 6,
+      "orange": 5,
+      "decisions": 4702
+    }
+  ],
+  "definitions": {
+    "kickoff": "from reset until ball moves 5 uu, capped at 3 seconds",
+    "ground": "upright, near the floor at both endpoints and moving at least 500 uu/s outside kickoff",
+    "straight": "ground with yaw rate below 0.35 rad/s and velocity aligned with the car",
+    "moderate_turn": "ground with yaw rate 0.50 to 1.80 rad/s",
+    "fast_turn": "ground with yaw rate at least 1.80 rad/s",
+    "boost": "boost tank falls at least 1 point over the transition",
+    "aerial": "car center above 160 uu and clear of walls and ceiling at both endpoints",
+    "stable_aerial": "aerial with angular speed below 1.0 rad/s",
+    "dynamic_aerial": "aerial with angular speed at least 2.0 rad/s"
+  },
+  "results": {
+    "six_full_native_matches": {
+      "groups": {
+        "all": {
+          "n": 54404,
+          "top_1_3_5": [
+            0.2821667524446732,
+            0.47531431512388794,
+            0.5992941695463568
+          ],
+          "top1_ci_95": [
+            0.2706539191358926,
+            0.29074398148148145
+          ],
+          "active_blocks": 6,
+          "confidence_90_count": 1620,
+          "confidence_90_accuracy": 0.95,
+          "most_common_bin_share": 0.0696823762958606,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.2821667524446732,
+          "added_top1": null,
+          "matched_bin_coverage": 0.0,
+          "matched_bin_top1": null,
+          "matched_bin_reference_top1": null,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.6136313506359826
+        },
+        "kickoff": {
+          "n": 4276,
+          "top_1_3_5": [
+            0.2916276894293732,
+            0.504911131898971,
+            0.6632366697848456
+          ],
+          "top1_ci_95": [
+            0.27911721068249257,
+            0.3063063063063063
+          ],
+          "active_blocks": 6,
+          "confidence_90_count": 179,
+          "confidence_90_accuracy": 0.9497206703910615,
+          "most_common_bin_share": 0.08980355472404115,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.2916276894293732,
+          "added_top1": null,
+          "matched_bin_coverage": 0.9838634237605238,
+          "matched_bin_top1": 0.2911813643926789,
+          "matched_bin_reference_top1": 0.24651404830522938,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.8157156220767072
+        },
+        "straight_no_boost_drain": {
+          "n": 3343,
+          "top_1_3_5": [
+            0.3392162728088543,
+            0.5177983846844152,
+            0.6371522584504936
+          ],
+          "top1_ci_95": [
+            0.3157429245283019,
+            0.3621542940320233
+          ],
+          "active_blocks": 6,
+          "confidence_90_count": 29,
+          "confidence_90_accuracy": 0.8275862068965517,
+          "most_common_bin_share": 0.3158839365839067,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.3392162728088543,
+          "added_top1": null,
+          "matched_bin_coverage": 0.9877355668561173,
+          "matched_bin_top1": 0.3422168382798304,
+          "matched_bin_reference_top1": 0.3226682461322368,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.8127430451690099
+        },
+        "straight_boost": {
+          "n": 783,
+          "top_1_3_5": [
+            0.13665389527458494,
+            0.3167305236270754,
+            0.4929757343550447
+          ],
+          "top1_ci_95": [
+            0.11166805885754674,
+            0.16417910447761194
+          ],
+          "active_blocks": 6,
+          "confidence_90_count": 5,
+          "confidence_90_accuracy": 0.2,
+          "most_common_bin_share": 0.1123882503192848,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.13665389527458494,
+          "added_top1": null,
+          "matched_bin_coverage": 0.9514687100893997,
+          "matched_bin_top1": 0.14093959731543623,
+          "matched_bin_reference_top1": 0.19780927124699813,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.6998722860791826
+        },
+        "moderate_turn_no_boost_drain": {
+          "n": 12295,
+          "top_1_3_5": [
+            0.30784871899145994,
+            0.4845872305815372,
+            0.6226921512810085
+          ],
+          "top1_ci_95": [
+            0.29072553045859,
+            0.3186844548916856
+          ],
+          "active_blocks": 6,
+          "confidence_90_count": 576,
+          "confidence_90_accuracy": 0.9704861111111112,
+          "most_common_bin_share": 0.10288735258235054,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.30784871899145994,
+          "added_top1": null,
+          "matched_bin_coverage": 0.9995119967466449,
+          "matched_bin_top1": 0.3076735291724306,
+          "matched_bin_reference_top1": 0.30218327487013613,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.7045953639690932
+        },
+        "moderate_turn_boost": {
+          "n": 4200,
+          "top_1_3_5": [
+            0.13952380952380952,
+            0.33666666666666667,
+            0.5138095238095238
+          ],
+          "top1_ci_95": [
+            0.13201436925051702,
+            0.14770919181594222
+          ],
+          "active_blocks": 6,
+          "confidence_90_count": 24,
+          "confidence_90_accuracy": 0.5,
+          "most_common_bin_share": 0.04047619047619048,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.13952380952380952,
+          "added_top1": null,
+          "matched_bin_coverage": 0.9935714285714285,
+          "matched_bin_top1": 0.13898873711957824,
+          "matched_bin_reference_top1": 0.19897452295419032,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.6485714285714286
+        },
+        "fast_ground_turn": {
+          "n": 5588,
+          "top_1_3_5": [
+            0.2984967788117394,
+            0.5239799570508232,
+            0.677344309234073
+          ],
+          "top1_ci_95": [
+            0.2863119920031463,
+            0.3093825915561066
+          ],
+          "active_blocks": 6,
+          "confidence_90_count": 139,
+          "confidence_90_accuracy": 0.9784172661870504,
+          "most_common_bin_share": 0.15103793843951324,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.2984967788117394,
+          "added_top1": null,
+          "matched_bin_coverage": 0.9899785254115963,
+          "matched_bin_top1": 0.3007953723788865,
+          "matched_bin_reference_top1": 0.3012296653719295,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.6537222619899785
+        },
+        "fast_ground_turn_boost": {
+          "n": 1286,
+          "top_1_3_5": [
+            0.12208398133748057,
+            0.3654743390357698,
+            0.5754276827371695
+          ],
+          "top1_ci_95": [
+            0.10592160133444536,
+            0.13481363996827914
+          ],
+          "active_blocks": 6,
+          "confidence_90_count": 2,
+          "confidence_90_accuracy": 1.0,
+          "most_common_bin_share": 0.08320373250388803,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.12208398133748057,
+          "added_top1": null,
+          "matched_bin_coverage": 0.926905132192846,
+          "matched_bin_top1": 0.12248322147651007,
+          "matched_bin_reference_top1": 0.16105621059828246,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.692846034214619
+        },
+        "fast_ground_turn_no_boost_drain": {
+          "n": 4302,
+          "top_1_3_5": [
+            0.35123198512319853,
+            0.5713621571362157,
+            0.7078103207810321
+          ],
+          "top1_ci_95": [
+            0.33484378726448843,
+            0.3669986325356077
+          ],
+          "active_blocks": 6,
+          "confidence_90_count": 137,
+          "confidence_90_accuracy": 0.9781021897810219,
+          "most_common_bin_share": 0.19223616922361692,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.35123198512319853,
+          "added_top1": null,
+          "matched_bin_coverage": 0.9920966992096699,
+          "matched_bin_top1": 0.35309278350515466,
+          "matched_bin_reference_top1": 0.3403632121532059,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.6420269642026964
+        },
+        "very_fast_ground_turn": {
+          "n": 2019,
+          "top_1_3_5": [
+            0.35661218424962854,
+            0.5849430411094602,
+            0.7241208519068846
+          ],
+          "top1_ci_95": [
+            0.33617021276595743,
+            0.376846117198666
+          ],
+          "active_blocks": 6,
+          "confidence_90_count": 29,
+          "confidence_90_accuracy": 1.0,
+          "most_common_bin_share": 0.18573551263001487,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.35661218424962854,
+          "added_top1": null,
+          "matched_bin_coverage": 0.9692917285785042,
+          "matched_bin_top1": 0.36688809402146144,
+          "matched_bin_reference_top1": 0.33744929884733443,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.6899455175829619
+        },
+        "stable_aerial": {
+          "n": 114,
+          "top_1_3_5": [
+            0.2982456140350877,
+            0.6403508771929824,
+            0.7368421052631579
+          ],
+          "top1_ci_95": [
+            0.14285714285714285,
+            0.4351851851851852
+          ],
+          "active_blocks": 6,
+          "confidence_90_count": 0,
+          "confidence_90_accuracy": null,
+          "most_common_bin_share": 0.10526315789473684,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.2982456140350877,
+          "added_top1": null,
+          "matched_bin_coverage": 0.19298245614035087,
+          "matched_bin_top1": 0.45454545454545453,
+          "matched_bin_reference_top1": 0.435586965596101,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.3333333333333333
+        },
+        "dynamic_aerial": {
+          "n": 2157,
+          "top_1_3_5": [
+            0.28836346777932315,
+            0.4997681965693092,
+            0.5929531757070005
+          ],
+          "top1_ci_95": [
+            0.25920152006220626,
+            0.308447834535953
+          ],
+          "active_blocks": 6,
+          "confidence_90_count": 10,
+          "confidence_90_accuracy": 0.9,
+          "most_common_bin_share": 0.03708854891052388,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.28836346777932315,
+          "added_top1": null,
+          "matched_bin_coverage": 0.971256374594344,
+          "matched_bin_top1": 0.2854415274463007,
+          "matched_bin_reference_top1": 0.21834384381462127,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.4237366713027353
+        },
+        "very_dynamic_aerial": {
+          "n": 1458,
+          "top_1_3_5": [
+            0.23593964334705075,
+            0.4176954732510288,
+            0.50480109739369
+          ],
+          "top1_ci_95": [
+            0.2011225444340505,
+            0.26194278327979165
+          ],
+          "active_blocks": 6,
+          "confidence_90_count": 6,
+          "confidence_90_accuracy": 1.0,
+          "most_common_bin_share": 0.03017832647462277,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.23593964334705075,
+          "added_top1": null,
+          "matched_bin_coverage": 0.934156378600823,
+          "matched_bin_top1": 0.22246696035242292,
+          "matched_bin_reference_top1": 0.2212994784179491,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.3669410150891632
+        }
+      },
+      "by_match": {
+        "311": {
+          "all": {
+            "n": 9000,
+            "top1": 0.2792222222222222
+          },
+          "kickoff": {
+            "n": 872,
+            "top1": 0.28784403669724773
+          },
+          "straight_no_boost_drain": {
+            "n": 524,
+            "top1": 0.3282442748091603
+          },
+          "straight_boost": {
+            "n": 127,
+            "top1": 0.10236220472440945
+          },
+          "moderate_turn_no_boost_drain": {
+            "n": 2106,
+            "top1": 0.3043684710351377
+          },
+          "moderate_turn_boost": {
+            "n": 667,
+            "top1": 0.15892053973013492
+          },
+          "fast_ground_turn": {
+            "n": 935,
+            "top1": 0.2716577540106952
+          },
+          "fast_ground_turn_boost": {
+            "n": 187,
+            "top1": 0.08021390374331551
+          },
+          "fast_ground_turn_no_boost_drain": {
+            "n": 748,
+            "top1": 0.3195187165775401
+          },
+          "very_fast_ground_turn": {
+            "n": 350,
+            "top1": 0.35428571428571426
+          },
+          "stable_aerial": {
+            "n": 15,
+            "top1": 0.4666666666666667
+          },
+          "dynamic_aerial": {
+            "n": 263,
+            "top1": 0.3155893536121673
+          },
+          "very_dynamic_aerial": {
+            "n": 168,
+            "top1": 0.25
+          },
+          "floor_proxy_true_ground": {
+            "n": 5717,
+            "top1": 0.2744446387965716
+          },
+          "floor_proxy_all": {
+            "n": 5782,
+            "top1": 0.2729159460394327
+          },
+          "air_proxy_true_air": {
+            "n": 321,
+            "top1": 0.34579439252336447
+          },
+          "air_proxy_all": {
+            "n": 333,
+            "top1": 0.33633633633633636
+          }
+        },
+        "313": {
+          "all": {
+            "n": 9000,
+            "top1": 0.29688888888888887
+          },
+          "kickoff": {
+            "n": 278,
+            "top1": 0.302158273381295
+          },
+          "straight_no_boost_drain": {
+            "n": 609,
+            "top1": 0.35139573070607555
+          },
+          "straight_boost": {
+            "n": 130,
+            "top1": 0.12307692307692308
+          },
+          "moderate_turn_no_boost_drain": {
+            "n": 2112,
+            "top1": 0.3229166666666667
+          },
+          "moderate_turn_boost": {
+            "n": 780,
+            "top1": 0.1346153846153846
+          },
+          "fast_ground_turn": {
+            "n": 1046,
+            "top1": 0.3173996175908222
+          },
+          "fast_ground_turn_boost": {
+            "n": 238,
+            "top1": 0.1134453781512605
+          },
+          "fast_ground_turn_no_boost_drain": {
+            "n": 808,
+            "top1": 0.3774752475247525
+          },
+          "very_fast_ground_turn": {
+            "n": 380,
+            "top1": 0.3894736842105263
+          },
+          "stable_aerial": {
+            "n": 23,
+            "top1": 0.5217391304347826
+          },
+          "dynamic_aerial": {
+            "n": 450,
+            "top1": 0.31777777777777777
+          },
+          "very_dynamic_aerial": {
+            "n": 303,
+            "top1": 0.27722772277227725
+          },
+          "floor_proxy_true_ground": {
+            "n": 5921,
+            "top1": 0.2913359229859821
+          },
+          "floor_proxy_all": {
+            "n": 5973,
+            "top1": 0.28946927841955467
+          },
+          "air_proxy_true_air": {
+            "n": 546,
+            "top1": 0.35714285714285715
+          },
+          "air_proxy_all": {
+            "n": 592,
+            "top1": 0.35135135135135137
+          }
+        },
+        "317": {
+          "all": {
+            "n": 9000,
+            "top1": 0.25677777777777777
+          },
+          "kickoff": {
+            "n": 966,
+            "top1": 0.2898550724637681
+          },
+          "straight_no_boost_drain": {
+            "n": 537,
+            "top1": 0.33147113594040967
+          },
+          "straight_boost": {
+            "n": 125,
+            "top1": 0.104
+          },
+          "moderate_turn_no_boost_drain": {
+            "n": 1859,
+            "top1": 0.26627218934911245
+          },
+          "moderate_turn_boost": {
+            "n": 580,
+            "top1": 0.12241379310344827
+          },
+          "fast_ground_turn": {
+            "n": 814,
+            "top1": 0.29606879606879605
+          },
+          "fast_ground_turn_boost": {
+            "n": 189,
+            "top1": 0.14285714285714285
+          },
+          "fast_ground_turn_no_boost_drain": {
+            "n": 625,
+            "top1": 0.3424
+          },
+          "very_fast_ground_turn": {
+            "n": 259,
+            "top1": 0.38223938223938225
+          },
+          "stable_aerial": {
+            "n": 20,
+            "top1": 0.0
+          },
+          "dynamic_aerial": {
+            "n": 325,
+            "top1": 0.23076923076923078
+          },
+          "very_dynamic_aerial": {
+            "n": 235,
+            "top1": 0.18723404255319148
+          },
+          "floor_proxy_true_ground": {
+            "n": 5636,
+            "top1": 0.25656493967352734
+          },
+          "floor_proxy_all": {
+            "n": 5680,
+            "top1": 0.2558098591549296
+          },
+          "air_proxy_true_air": {
+            "n": 346,
+            "top1": 0.22832369942196531
+          },
+          "air_proxy_all": {
+            "n": 418,
+            "top1": 0.22966507177033493
+          }
+        },
+        "319": {
+          "all": {
+            "n": 9000,
+            "top1": 0.283
+          },
+          "kickoff": {
+            "n": 720,
+            "top1": 0.3194444444444444
+          },
+          "straight_no_boost_drain": {
+            "n": 522,
+            "top1": 0.3524904214559387
+          },
+          "straight_boost": {
+            "n": 108,
+            "top1": 0.16666666666666666
+          },
+          "moderate_turn_no_boost_drain": {
+            "n": 1893,
+            "top1": 0.3116745905969361
+          },
+          "moderate_turn_boost": {
+            "n": 770,
+            "top1": 0.14155844155844155
+          },
+          "fast_ground_turn": {
+            "n": 925,
+            "top1": 0.3016216216216216
+          },
+          "fast_ground_turn_boost": {
+            "n": 227,
+            "top1": 0.1277533039647577
+          },
+          "fast_ground_turn_no_boost_drain": {
+            "n": 698,
+            "top1": 0.35816618911174786
+          },
+          "very_fast_ground_turn": {
+            "n": 335,
+            "top1": 0.3402985074626866
+          },
+          "stable_aerial": {
+            "n": 15,
+            "top1": 0.26666666666666666
+          },
+          "dynamic_aerial": {
+            "n": 447,
+            "top1": 0.3087248322147651
+          },
+          "very_dynamic_aerial": {
+            "n": 307,
+            "top1": 0.2703583061889251
+          },
+          "floor_proxy_true_ground": {
+            "n": 5342,
+            "top1": 0.2792961437663796
+          },
+          "floor_proxy_all": {
+            "n": 5390,
+            "top1": 0.2782931354359926
+          },
+          "air_proxy_true_air": {
+            "n": 535,
+            "top1": 0.35514018691588783
+          },
+          "air_proxy_all": {
+            "n": 570,
+            "top1": 0.34912280701754383
+          }
+        },
+        "323": {
+          "all": {
+            "n": 9000,
+            "top1": 0.29233333333333333
+          },
+          "kickoff": {
+            "n": 546,
+            "top1": 0.2948717948717949
+          },
+          "straight_no_boost_drain": {
+            "n": 543,
+            "top1": 0.3848987108655617
+          },
+          "straight_boost": {
+            "n": 139,
+            "top1": 0.19424460431654678
+          },
+          "moderate_turn_no_boost_drain": {
+            "n": 2029,
+            "top1": 0.3154263183834401
+          },
+          "moderate_turn_boost": {
+            "n": 669,
+            "top1": 0.13901345291479822
+          },
+          "fast_ground_turn": {
+            "n": 935,
+            "top1": 0.2909090909090909
+          },
+          "fast_ground_turn_boost": {
+            "n": 211,
+            "top1": 0.13270142180094788
+          },
+          "fast_ground_turn_no_boost_drain": {
+            "n": 724,
+            "top1": 0.3370165745856354
+          },
+          "very_fast_ground_turn": {
+            "n": 360,
+            "top1": 0.31666666666666665
+          },
+          "stable_aerial": {
+            "n": 25,
+            "top1": 0.2
+          },
+          "dynamic_aerial": {
+            "n": 419,
+            "top1": 0.2840095465393795
+          },
+          "very_dynamic_aerial": {
+            "n": 279,
+            "top1": 0.2222222222222222
+          },
+          "floor_proxy_true_ground": {
+            "n": 5817,
+            "top1": 0.2846828261990717
+          },
+          "floor_proxy_all": {
+            "n": 5865,
+            "top1": 0.2837169650468883
+          },
+          "air_proxy_true_air": {
+            "n": 496,
+            "top1": 0.3064516129032258
+          },
+          "air_proxy_all": {
+            "n": 531,
+            "top1": 0.3013182674199623
+          }
+        },
+        "331": {
+          "all": {
+            "n": 9404,
+            "top1": 0.28466609953211397
+          },
+          "kickoff": {
+            "n": 894,
+            "top1": 0.2695749440715884
+          },
+          "straight_no_boost_drain": {
+            "n": 608,
+            "top1": 0.2911184210526316
+          },
+          "straight_boost": {
+            "n": 154,
+            "top1": 0.12987012987012986
+          },
+          "moderate_turn_no_boost_drain": {
+            "n": 2296,
+            "top1": 0.320993031358885
+          },
+          "moderate_turn_boost": {
+            "n": 734,
+            "top1": 0.13896457765667575
+          },
+          "fast_ground_turn": {
+            "n": 933,
+            "top1": 0.3108252947481243
+          },
+          "fast_ground_turn_boost": {
+            "n": 234,
+            "top1": 0.13247863247863248
+          },
+          "fast_ground_turn_no_boost_drain": {
+            "n": 699,
+            "top1": 0.37052932761087265
+          },
+          "very_fast_ground_turn": {
+            "n": 335,
+            "top1": 0.3611940298507463
+          },
+          "stable_aerial": {
+            "n": 16,
+            "top1": 0.375
+          },
+          "dynamic_aerial": {
+            "n": 253,
+            "top1": 0.25296442687747034
+          },
+          "very_dynamic_aerial": {
+            "n": 166,
+            "top1": 0.1746987951807229
+          },
+          "floor_proxy_true_ground": {
+            "n": 6250,
+            "top1": 0.27424
+          },
+          "floor_proxy_all": {
+            "n": 6292,
+            "top1": 0.27320406865861413
+          },
+          "air_proxy_true_air": {
+            "n": 371,
+            "top1": 0.32345013477088946
+          },
+          "air_proxy_all": {
+            "n": 377,
+            "top1": 0.3209549071618037
+          }
+        }
+      },
+      "proxy_verification": {
+        "floor": {
+          "n": 34982,
+          "verified_fraction": 0.991452747127094
+        },
+        "air": {
+          "n": 2821,
+          "verified_fraction": 0.9269762495568947
+        }
+      }
+    },
+    "fresh_native_holdout": {
+      "groups": {
+        "all": {
+          "n": 45702,
+          "top_1_3_5": [
+            0.2569690604349919,
+            0.4564132860706315,
+            0.5902148702463788
+          ],
+          "top1_ci_95": [
+            0.2491690724284547,
+            0.2649781124099701
+          ],
+          "active_blocks": 96,
+          "confidence_90_count": 1317,
+          "confidence_90_accuracy": 0.9445709946848899,
+          "most_common_bin_share": 0.06087260951380684,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.2569690604349919,
+          "added_top1": null,
+          "matched_bin_coverage": 0.0,
+          "matched_bin_top1": null,
+          "matched_bin_reference_top1": null,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.6198197015447902
+        },
+        "kickoff": {
+          "n": 7032,
+          "top_1_3_5": [
+            0.29550625711035267,
+            0.5099544937428896,
+            0.677901023890785
+          ],
+          "top1_ci_95": [
+            0.2833473740980881,
+            0.307835887449039
+          ],
+          "active_blocks": 96,
+          "confidence_90_count": 329,
+          "confidence_90_accuracy": 0.9817629179331308,
+          "most_common_bin_share": 0.09655858930602958,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.29550625711035267,
+          "added_top1": null,
+          "matched_bin_coverage": 0.9908987485779295,
+          "matched_bin_top1": 0.2947761194029851,
+          "matched_bin_reference_top1": 0.22514300246927124,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.8149886234357224
+        },
+        "straight_no_boost_drain": {
+          "n": 2580,
+          "top_1_3_5": [
+            0.24457364341085272,
+            0.41472868217054265,
+            0.5519379844961241
+          ],
+          "top1_ci_95": [
+            0.21797390005637957,
+            0.2730020283975659
+          ],
+          "active_blocks": 95,
+          "confidence_90_count": 21,
+          "confidence_90_accuracy": 0.7619047619047619,
+          "most_common_bin_share": 0.22984496124031006,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.24457364341085272,
+          "added_top1": null,
+          "matched_bin_coverage": 0.9732558139534884,
+          "matched_bin_top1": 0.2500995619275189,
+          "matched_bin_reference_top1": 0.26736669979091693,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.7817829457364341
+        },
+        "straight_boost": {
+          "n": 540,
+          "top_1_3_5": [
+            0.12407407407407407,
+            0.34444444444444444,
+            0.5037037037037037
+          ],
+          "top1_ci_95": [
+            0.09480672532998113,
+            0.15451427434872705
+          ],
+          "active_blocks": 82,
+          "confidence_90_count": 0,
+          "confidence_90_accuracy": null,
+          "most_common_bin_share": 0.11666666666666667,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.12407407407407407,
+          "added_top1": null,
+          "matched_bin_coverage": 0.9314814814814815,
+          "matched_bin_top1": 0.1272365805168986,
+          "matched_bin_reference_top1": 0.1724490263113421,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.7314814814814815
+        },
+        "moderate_turn_no_boost_drain": {
+          "n": 9407,
+          "top_1_3_5": [
+            0.23886467524184118,
+            0.42521526522802167,
+            0.5857340278515999
+          ],
+          "top1_ci_95": [
+            0.22385888164577558,
+            0.25410101886894326
+          ],
+          "active_blocks": 96,
+          "confidence_90_count": 315,
+          "confidence_90_accuracy": 0.9301587301587302,
+          "most_common_bin_share": 0.07621983629212288,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.23886467524184118,
+          "added_top1": null,
+          "matched_bin_coverage": 0.999787392367386,
+          "matched_bin_top1": 0.23891547049441786,
+          "matched_bin_reference_top1": 0.2662180090651142,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.6989475922185606
+        },
+        "moderate_turn_boost": {
+          "n": 2679,
+          "top_1_3_5": [
+            0.13027248973497574,
+            0.322508398656215,
+            0.49496080627099664
+          ],
+          "top1_ci_95": [
+            0.11589547769041225,
+            0.14602239374744183
+          ],
+          "active_blocks": 87,
+          "confidence_90_count": 19,
+          "confidence_90_accuracy": 0.3684210526315789,
+          "most_common_bin_share": 0.0421799178798059,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.13027248973497574,
+          "added_top1": null,
+          "matched_bin_coverage": 0.969391564016424,
+          "matched_bin_top1": 0.12860993453985367,
+          "matched_bin_reference_top1": 0.1753272831685452,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.6397909667786488
+        },
+        "fast_ground_turn": {
+          "n": 4445,
+          "top_1_3_5": [
+            0.2877390326209224,
+            0.5230596175478065,
+            0.6724409448818898
+          ],
+          "top1_ci_95": [
+            0.2650343147477949,
+            0.31099523686167435
+          ],
+          "active_blocks": 96,
+          "confidence_90_count": 116,
+          "confidence_90_accuracy": 0.9913793103448276,
+          "most_common_bin_share": 0.1453318335208099,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.2877390326209224,
+          "added_top1": null,
+          "matched_bin_coverage": 0.9820022497187851,
+          "matched_bin_top1": 0.2927835051546392,
+          "matched_bin_reference_top1": 0.27809010457461586,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.6787401574803149
+        },
+        "fast_ground_turn_boost": {
+          "n": 921,
+          "top_1_3_5": [
+            0.16069489685124863,
+            0.40825190010857765,
+            0.5993485342019544
+          ],
+          "top1_ci_95": [
+            0.13675999647665582,
+            0.1877913190305919
+          ],
+          "active_blocks": 86,
+          "confidence_90_count": 0,
+          "confidence_90_accuracy": null,
+          "most_common_bin_share": 0.07926167209554831,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.16069489685124863,
+          "added_top1": null,
+          "matched_bin_coverage": 0.9196525515743756,
+          "matched_bin_top1": 0.17119244391971664,
+          "matched_bin_reference_top1": 0.16978720420356488,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.7285559174809989
+        },
+        "fast_ground_turn_no_boost_drain": {
+          "n": 3524,
+          "top_1_3_5": [
+            0.32094211123723043,
+            0.5530646992054483,
+            0.6915437003405221
+          ],
+          "top1_ci_95": [
+            0.2944972310071952,
+            0.34786345433968835
+          ],
+          "active_blocks": 96,
+          "confidence_90_count": 116,
+          "confidence_90_accuracy": 0.9913793103448276,
+          "most_common_bin_share": 0.17962542565266743,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.32094211123723043,
+          "added_top1": null,
+          "matched_bin_coverage": 0.9824063564131669,
+          "matched_bin_top1": 0.3264009243212016,
+          "matched_bin_reference_top1": 0.3059491840116461,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.6657207718501703
+        },
+        "very_fast_ground_turn": {
+          "n": 1652,
+          "top_1_3_5": [
+            0.3347457627118644,
+            0.5986682808716707,
+            0.7324455205811138
+          ],
+          "top1_ci_95": [
+            0.2960527664210742,
+            0.3740489611243112
+          ],
+          "active_blocks": 93,
+          "confidence_90_count": 21,
+          "confidence_90_accuracy": 1.0,
+          "most_common_bin_share": 0.1894673123486683,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.3347457627118644,
+          "added_top1": null,
+          "matched_bin_coverage": 0.9697336561743342,
+          "matched_bin_top1": 0.3389513108614232,
+          "matched_bin_reference_top1": 0.29436972413429524,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.7203389830508474
+        },
+        "stable_aerial": {
+          "n": 73,
+          "top_1_3_5": [
+            0.2602739726027397,
+            0.547945205479452,
+            0.7671232876712328
+          ],
+          "top1_ci_95": [
+            0.16214036617262426,
+            0.37505896226415064
+          ],
+          "active_blocks": 20,
+          "confidence_90_count": 0,
+          "confidence_90_accuracy": null,
+          "most_common_bin_share": 0.1232876712328767,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.2602739726027397,
+          "added_top1": null,
+          "matched_bin_coverage": 0.2465753424657534,
+          "matched_bin_top1": 0.3333333333333333,
+          "matched_bin_reference_top1": 0.3908312902218662,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.3287671232876712
+        },
+        "dynamic_aerial": {
+          "n": 1216,
+          "top_1_3_5": [
+            0.2787828947368421,
+            0.5008223684210527,
+            0.6019736842105263
+          ],
+          "top1_ci_95": [
+            0.240994656019656,
+            0.32012764557026735
+          ],
+          "active_blocks": 62,
+          "confidence_90_count": 4,
+          "confidence_90_accuracy": 0.75,
+          "most_common_bin_share": 0.05180921052631579,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.2787828947368421,
+          "added_top1": null,
+          "matched_bin_coverage": 0.9251644736842105,
+          "matched_bin_top1": 0.264,
+          "matched_bin_reference_top1": 0.21699263199633786,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.42598684210526316
+        },
+        "very_dynamic_aerial": {
+          "n": 785,
+          "top_1_3_5": [
+            0.20764331210191084,
+            0.39363057324840767,
+            0.4853503184713376
+          ],
+          "top1_ci_95": [
+            0.17035988566653099,
+            0.24834553786416816
+          ],
+          "active_blocks": 60,
+          "confidence_90_count": 3,
+          "confidence_90_accuracy": 1.0,
+          "most_common_bin_share": 0.04331210191082802,
+          "nexto_fraction": 1.0,
+          "nexto_top1": 0.20764331210191084,
+          "added_top1": null,
+          "matched_bin_coverage": 0.7885350318471338,
+          "matched_bin_top1": 0.18578352180936994,
+          "matched_bin_reference_top1": 0.22179019397031854,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.3630573248407643
+        }
+      },
+      "by_match": {},
+      "proxy_verification": {}
+    },
+    "fresh_high_swap_holdout": {
+      "groups": {
+        "all": {
+          "n": 43716,
+          "top_1_3_5": [
+            0.24521914173300394,
+            0.43254186110348614,
+            0.5472824595113918
+          ],
+          "top1_ci_95": [
+            0.23823025904158518,
+            0.25261747329900724
+          ],
+          "active_blocks": 96,
+          "confidence_90_count": 1295,
+          "confidence_90_accuracy": 0.9397683397683397,
+          "most_common_bin_share": 0.04314209900265349,
+          "nexto_fraction": 0.6520724677463628,
+          "nexto_top1": 0.27267943590822985,
+          "added_top1": 0.1937541091387245,
+          "matched_bin_coverage": 0.0,
+          "matched_bin_top1": null,
+          "matched_bin_reference_top1": null,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.6417787537743618
+        },
+        "kickoff": {
+          "n": 7280,
+          "top_1_3_5": [
+            0.31456043956043955,
+            0.5184065934065935,
+            0.6592032967032967
+          ],
+          "top1_ci_95": [
+            0.3020011098115334,
+            0.3275824885140147
+          ],
+          "active_blocks": 96,
+          "confidence_90_count": 368,
+          "confidence_90_accuracy": 0.9809782608695652,
+          "most_common_bin_share": 0.07815934065934066,
+          "nexto_fraction": 0.7541208791208791,
+          "nexto_top1": 0.30783242258652094,
+          "added_top1": 0.33519553072625696,
+          "matched_bin_coverage": 0.953434065934066,
+          "matched_bin_top1": 0.3127791384526725,
+          "matched_bin_reference_top1": 0.24528318323796477,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.7903846153846154
+        },
+        "straight_no_boost_drain": {
+          "n": 3881,
+          "top_1_3_5": [
+            0.16696727647513526,
+            0.32027827879412524,
+            0.43236279309456327
+          ],
+          "top1_ci_95": [
+            0.15386694759924918,
+            0.18077862678791848
+          ],
+          "active_blocks": 96,
+          "confidence_90_count": 49,
+          "confidence_90_accuracy": 0.9591836734693877,
+          "most_common_bin_share": 0.08167997938675599,
+          "nexto_fraction": 0.5161040968822469,
+          "nexto_top1": 0.2231652521218173,
+          "added_top1": 0.10702875399361023,
+          "matched_bin_coverage": 0.9716567894872455,
+          "matched_bin_top1": 0.17024661893396978,
+          "matched_bin_reference_top1": 0.19037197152236499,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.821180108219531
+        },
+        "straight_boost": {
+          "n": 744,
+          "top_1_3_5": [
+            0.12903225806451613,
+            0.271505376344086,
+            0.3911290322580645
+          ],
+          "top1_ci_95": [
+            0.10621922285657255,
+            0.15254501293626907
+          ],
+          "active_blocks": 81,
+          "confidence_90_count": 13,
+          "confidence_90_accuracy": 0.9230769230769231,
+          "most_common_bin_share": 0.08198924731182795,
+          "nexto_fraction": 0.6626344086021505,
+          "nexto_top1": 0.11764705882352941,
+          "added_top1": 0.15139442231075698,
+          "matched_bin_coverage": 0.8293010752688172,
+          "matched_bin_top1": 0.12965964343598055,
+          "matched_bin_reference_top1": 0.17968696085930422,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.5954301075268817
+        },
+        "moderate_turn_no_boost_drain": {
+          "n": 9753,
+          "top_1_3_5": [
+            0.26514918486619504,
+            0.4588331795345022,
+            0.5832051676407259
+          ],
+          "top1_ci_95": [
+            0.25102208888957,
+            0.2807645950058795
+          ],
+          "active_blocks": 96,
+          "confidence_90_count": 368,
+          "confidence_90_accuracy": 0.9456521739130435,
+          "most_common_bin_share": 0.06961960422434123,
+          "nexto_fraction": 0.6454424279708808,
+          "nexto_top1": 0.2881652104845115,
+          "added_top1": 0.22325043377674958,
+          "matched_bin_coverage": 0.9953860350661335,
+          "matched_bin_top1": 0.26627523691800575,
+          "matched_bin_reference_top1": 0.25347282896185214,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.7173177483851123
+        },
+        "moderate_turn_boost": {
+          "n": 2634,
+          "top_1_3_5": [
+            0.1856492027334852,
+            0.41305998481397116,
+            0.5782080485952923
+          ],
+          "top1_ci_95": [
+            0.17152864635031337,
+            0.19946572059646764
+          ],
+          "active_blocks": 95,
+          "confidence_90_count": 82,
+          "confidence_90_accuracy": 0.7926829268292683,
+          "most_common_bin_share": 0.052771450265755505,
+          "nexto_fraction": 0.7422171602126044,
+          "nexto_top1": 0.1329923273657289,
+          "added_top1": 0.33726067746686306,
+          "matched_bin_coverage": 0.8955960516324981,
+          "matched_bin_top1": 0.19415006358626535,
+          "matched_bin_reference_top1": 0.2224797251864816,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.6347760060744115
+        },
+        "fast_ground_turn": {
+          "n": 2993,
+          "top_1_3_5": [
+            0.31540260608085535,
+            0.5763448045439359,
+            0.7049782826595389
+          ],
+          "top1_ci_95": [
+            0.2885301607676195,
+            0.34171495731657037
+          ],
+          "active_blocks": 96,
+          "confidence_90_count": 47,
+          "confidence_90_accuracy": 0.9361702127659575,
+          "most_common_bin_share": 0.140327430671567,
+          "nexto_fraction": 0.8529903107250251,
+          "nexto_top1": 0.3196239717978848,
+          "added_top1": 0.2909090909090909,
+          "matched_bin_coverage": 0.908453057133311,
+          "matched_bin_top1": 0.3328429569694741,
+          "matched_bin_reference_top1": 0.32090942394489136,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.6742398930838623
+        },
+        "fast_ground_turn_boost": {
+          "n": 687,
+          "top_1_3_5": [
+            0.19068413391557495,
+            0.5269286754002911,
+            0.6841339155749636
+          ],
+          "top1_ci_95": [
+            0.16080321220249155,
+            0.2226007608513223
+          ],
+          "active_blocks": 84,
+          "confidence_90_count": 4,
+          "confidence_90_accuracy": 0.75,
+          "most_common_bin_share": 0.1324599708879185,
+          "nexto_fraction": 0.9126637554585153,
+          "nexto_top1": 0.16905901116427433,
+          "added_top1": 0.4166666666666667,
+          "matched_bin_coverage": 0.8893740902474527,
+          "matched_bin_top1": 0.18003273322422259,
+          "matched_bin_reference_top1": 0.2009005002972473,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.7219796215429404
+        },
+        "fast_ground_turn_no_boost_drain": {
+          "n": 2306,
+          "top_1_3_5": [
+            0.3525585429314831,
+            0.5910667823070251,
+            0.7111882046834345
+          ],
+          "top1_ci_95": [
+            0.3214098809335282,
+            0.38367322327661
+          ],
+          "active_blocks": 96,
+          "confidence_90_count": 43,
+          "confidence_90_accuracy": 0.9534883720930233,
+          "most_common_bin_share": 0.17649609713790113,
+          "nexto_fraction": 0.8352124891587164,
+          "nexto_top1": 0.36863966770508827,
+          "added_top1": 0.2710526315789474,
+          "matched_bin_coverage": 0.8876843018213356,
+          "matched_bin_top1": 0.378114313629702,
+          "matched_bin_reference_top1": 0.35476716522363455,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.6600173460537727
+        },
+        "very_fast_ground_turn": {
+          "n": 537,
+          "top_1_3_5": [
+            0.3370577281191806,
+            0.6089385474860335,
+            0.702048417132216
+          ],
+          "top1_ci_95": [
+            0.29424718065495553,
+            0.3809699915469145
+          ],
+          "active_blocks": 78,
+          "confidence_90_count": 3,
+          "confidence_90_accuracy": 1.0,
+          "most_common_bin_share": 0.18435754189944134,
+          "nexto_fraction": 0.8547486033519553,
+          "nexto_top1": 0.3899782135076253,
+          "added_top1": 0.02564102564102564,
+          "matched_bin_coverage": 0.664804469273743,
+          "matched_bin_top1": 0.4649859943977591,
+          "matched_bin_reference_top1": 0.4256606285619859,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.6294227188081937
+        },
+        "stable_aerial": {
+          "n": 56,
+          "top_1_3_5": [
+            0.30357142857142855,
+            0.5714285714285714,
+            0.6071428571428571
+          ],
+          "top1_ci_95": [
+            0.19508261211644376,
+            0.4328482587064676
+          ],
+          "active_blocks": 18,
+          "confidence_90_count": 2,
+          "confidence_90_accuracy": 1.0,
+          "most_common_bin_share": 0.07142857142857142,
+          "nexto_fraction": 0.5,
+          "nexto_top1": 0.4642857142857143,
+          "added_top1": 0.14285714285714285,
+          "matched_bin_coverage": 0.0,
+          "matched_bin_top1": null,
+          "matched_bin_reference_top1": null,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.48214285714285715
+        },
+        "dynamic_aerial": {
+          "n": 1083,
+          "top_1_3_5": [
+            0.24284395198522624,
+            0.43859649122807015,
+            0.5327793167128347
+          ],
+          "top1_ci_95": [
+            0.21005871689785624,
+            0.27806806242760035
+          ],
+          "active_blocks": 67,
+          "confidence_90_count": 5,
+          "confidence_90_accuracy": 1.0,
+          "most_common_bin_share": 0.02677746999076639,
+          "nexto_fraction": 0.6241920590951062,
+          "nexto_top1": 0.2943786982248521,
+          "added_top1": 0.15724815724815724,
+          "matched_bin_coverage": 0.5106186518928901,
+          "matched_bin_top1": 0.321880650994575,
+          "matched_bin_reference_top1": 0.24139320084516652,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.41274238227146814
+        },
+        "very_dynamic_aerial": {
+          "n": 620,
+          "top_1_3_5": [
+            0.18387096774193548,
+            0.35161290322580646,
+            0.4338709677419355
+          ],
+          "top1_ci_95": [
+            0.15372597014070796,
+            0.21538585209003216
+          ],
+          "active_blocks": 65,
+          "confidence_90_count": 2,
+          "confidence_90_accuracy": 1.0,
+          "most_common_bin_share": 0.01935483870967742,
+          "nexto_fraction": 0.6209677419354839,
+          "nexto_top1": 0.21818181818181817,
+          "added_top1": 0.1276595744680851,
+          "matched_bin_coverage": 0.2887096774193548,
+          "matched_bin_top1": 0.20670391061452514,
+          "matched_bin_reference_top1": 0.2383969845517086,
+          "throttle_steer_jump_boost_handbrake_all_correct": 0.32741935483870965
+        }
+      },
+      "by_match": {},
+      "proxy_verification": {}
+    }
+  }
+}

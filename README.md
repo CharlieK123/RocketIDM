@@ -47,6 +47,8 @@ Copy `runs/coverage`, `runs/expanded-collection`, `runs/tenfold-collection`, and
 
 Add `--device cuda` when PyTorch on the desktop has CUDA available. To start from the transferred weights, add `--init-checkpoint runs/balanced-context15/idm.pt`. This initializes a new optimizer. The output directory must be new. The trainer saves the latest completed epoch's model and validation scores after each epoch.
 
+Add `--compile` to use PyTorch Inductor. On Windows with PyTorch 2.10 and NVIDIA CUDA, install `triton-windows>=3.6,<3.7` in the project environment first. The first epoch includes compilation time.
+
 ## Actions and timing
 
 - [actions_supplied.csv](actions_supplied.csv) is the input table. [nexto_missing.csv](nexto_missing.csv) lists the 81 Nexto controller vectors missing from it.

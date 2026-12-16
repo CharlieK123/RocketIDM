@@ -138,6 +138,7 @@ def main():
     trainer.add_argument("--class-balance", type=float, default=0.5,
                          help="inverse-frequency loss exponent, from 0 (unweighted) to 1")
     trainer.add_argument("--device", default="cpu")
+    trainer.add_argument("--compile", action="store_true", help="compile the model with PyTorch Inductor")
     trainer.add_argument("--threads", type=int, default=2)
     trainer.add_argument("--seed", type=int, default=7)
     trainer.set_defaults(run=train)

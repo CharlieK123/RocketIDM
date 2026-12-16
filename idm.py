@@ -1,0 +1,249 @@
+"""Bidirectional state-window classifier for the controls between two states."""
+
+import json
+from time import perf_counter
+
+import numpy as np
+import torch
+from torch import nn
+from torch.utils.data import DataLoader, Dataset
+
+from actions import N_CLASSES
+
+BALL_FEATURES = 9
+CAR_FEATURES = 16
+STATE_WIDTH = BALL_FEATURES + 2 * CAR_FEATURES
+
+
+def viewpoints(states):
+    ball, blue, orange = np.split(states, [BALL_FEATURES, BALL_FEATURES + CAR_FEATURES], axis=-1)
+    ball_scale = np.repeat([4096, 6000, 6], 3).astype(np.float32)
+    car_scale = np.array([4096] * 3 + [2300] * 3 + [5.5] * 3 + [1] * 6 + [100], dtype=np.float32)
+    ball, blue, orange = ball / ball_scale, blue / car_scale, orange / car_scale
+    turn = np.array([-1, -1, 1], dtype=np.float32)
+    turn_car = np.array([*np.tile(turn, 5), 1], dtype=np.float32)
+    return np.stack((
+        np.concatenate((ball, blue, orange), axis=-1),
+        np.concatenate((ball * np.tile(turn, 3), orange * turn_car, blue * turn_car), axis=-1),
+    ), axis=1)
+
+
+class Windows(Dataset):
+    def __init__(self, episodes, before, after):
+        self.episodes = episodes
+        self.offsets = np.arange(-before, after + 2)
+        self.ends = np.cumsum([labels.size for _, labels in episodes])
+        self.counts = np.bincount(np.concatenate([labels.ravel() for _, labels in episodes]), minlength=N_CLASSES)
+
+    def __len__(self):
+        return int(self.ends[-1])
+
+    def __getitem__(self, index):
+        episode = np.searchsorted(self.ends, index, side="right")
+        local = index - (self.ends[episode - 1] if episode else 0)
+        decision, player = divmod(local, 2)
+        states, labels = self.episodes[episode]
+        positions = decision + self.offsets
+        padding = (positions < 0) | (positions >= len(states))
+        window = states[np.clip(positions, 0, len(states) - 1), player].copy()
+        window[padding] = 0
+        return window, padding, np.int64(labels[decision, player])
+
+
+class InverseDynamics(nn.Module):
+    def __init__(self, before=15, after=15, width=64, layers=2):
+        super().__init__()
+        self.before = before
+        self.input = nn.Linear(STATE_WIDTH, width)
+        self.position = nn.Parameter(torch.randn(before + after + 2, width) * 0.02)
+        layer = nn.TransformerEncoderLayer(width, 4, width * 2, batch_first=True, norm_first=True)
+        self.encoder = nn.TransformerEncoder(layer, num_layers=layers, enable_nested_tensor=False)
+        self.head = nn.Sequential(nn.LayerNorm(2 * width + STATE_WIDTH),
+                                  nn.Linear(2 * width + STATE_WIDTH, N_CLASSES))
+
+    def forward(self, states, padding):
+        tokens = self.encoder(self.input(states) + self.position, src_key_padding_mask=padding)
+        center = tokens[:, self.before:self.before + 2].flatten(1)
+        difference = states[:, self.before + 1] - states[:, self.before]
+        return self.head(torch.cat((center, difference), dim=-1))
+
+
+def load_episode(path, metadata):
+    with np.load(path) as episode:
+        states, labels = episode["states"], episode["labels"]
+        ticks, proposals = episode["ticks"], episode["proposals"]
+    if (
+        states.shape != (len(labels) + 1, STATE_WIDTH)
+        or ticks.shape != (len(states),)
+        or labels.shape != (len(labels), 2)
+        or not len(labels)
+        or not np.isfinite(states).all()
+        or not np.all(np.diff(ticks) == metadata["ticks_per_decision"])
+        or np.any((labels < 0) | (labels >= N_CLASSES))
+        or proposals.shape != labels.shape
+        or np.any((proposals < 0) | (proposals >= len(metadata["nexto_to_bin"])))
+    ):
+        raise ValueError(f"Invalid transition data in {path}")
+    base_ids = np.asarray(metadata["nexto_to_bin"])[proposals]
+    original = np.isin(labels, metadata["nexto_to_bin"])
+    if np.any(labels[original] != base_ids[original]):
+        raise ValueError(f"Original labels do not match their Nexto proposals in {path}")
+    return viewpoints(states), labels
+
+
+@torch.inference_mode()
+def evaluate(model, loader, groups, device):
+    model.eval()
+    count = torch.zeros(N_CLASSES, dtype=torch.long)
+    top1 = torch.zeros_like(count)
+    top3 = torch.zeros_like(count)
+    top5 = torch.zeros_like(count)
+    loss = 0.0
+    for states, padding, label in loader:
+        logits = model(states.to(device), padding.to(device))
+        loss += nn.functional.cross_entropy(logits, label.to(device), reduction="sum").item()
+        predicted = logits.topk(5, dim=-1).indices.cpu()
+        count += torch.bincount(label, minlength=N_CLASSES)
+        top1 += torch.bincount(label[predicted[:, 0] == label], minlength=N_CLASSES)
+        top3 += torch.bincount(label[(predicted[:, :3] == label[:, None]).any(dim=1)], minlength=N_CLASSES)
+        top5 += torch.bincount(label[(predicted == label[:, None]).any(dim=1)], minlength=N_CLASSES)
+    result = {"cross_entropy": loss / count.sum().item()}
+    for group, ids in groups.items():
+        support = count[ids]
+        observed = support > 0
+        n = support.sum().item()
+        result[group] = {
+            "samples": n,
+            "bins_seen": observed.sum().item(),
+            "bins_total": len(ids),
+            "missing_ids": np.asarray(ids)[~observed.numpy()].tolist(),
+            "top1": top1[ids].sum().item() / n if n else None,
+            "top3": top3[ids].sum().item() / n if n else None,
+            "top5": top5[ids].sum().item() / n if n else None,
+            "macro_recall": (top1[ids][observed] / support[observed]).mean().item() if n else None,
+        }
+    return result
+
+
+def collection(directory):
+    metadata = json.loads((directory / "collection.json").read_text())
+    paths = sorted(directory.glob("episode-*.npz"))
+    if not paths or len(paths) != metadata["episodes"]:
+        raise ValueError(f"Incomplete collection at {directory}")
+    return metadata, paths
+
+
+def train_and_validate(args):
+    if min(args.before, args.after) < 0 or min(args.epochs, args.batch_size, args.threads, args.layers) < 1:
+        raise ValueError("Context must be nonnegative and training dimensions must be positive")
+    if args.width < 4 or args.width % 4 or not 0 <= args.class_balance <= 1:
+        raise ValueError("Width must be a positive multiple of four and class balance must be in [0, 1]")
+    torch.manual_seed(args.seed)
+    torch.set_num_threads(args.threads)
+    device = torch.device(args.device)
+    metadata, paths = collection(args.data)
+    if len(paths) < 2:
+        raise ValueError("The primary collection needs at least two episodes for a holdout split")
+    permutation = np.random.default_rng(args.seed).permutation(len(paths))
+    n_valid = max(1, round(0.2 * len(paths)))
+    train_paths = [paths[i] for i in permutation[n_valid:]]
+    valid_paths = [paths[i] for i in permutation[:n_valid]]
+    original_train_paths = list(train_paths)
+    required_metadata = ("table_sha256", "ticks_per_decision", "nexto_to_bin", "added_ids")
+    for directory in args.extra_data:
+        extra, extra_paths = collection(directory)
+        if any(extra[key] != metadata[key] for key in required_metadata):
+            raise ValueError(f"Incompatible action table or tick rate at {directory}")
+        train_paths.extend(extra_paths)
+    if len({path.resolve() for path in train_paths + valid_paths}) != len(train_paths) + len(valid_paths):
+        raise ValueError("The collections contain repeated episodes")
+    output = args.output or args.data
+    if args.output is not None:
+        output.mkdir(parents=True)
+    train_set, valid_set = (
+        Windows([load_episode(path, metadata) for path in split], args.before, args.after)
+        for split in (train_paths, valid_paths)
+    )
+    train_loader = DataLoader(train_set, batch_size=args.batch_size, shuffle=True)
+    valid_loader = DataLoader(valid_set, batch_size=args.batch_size)
+    model = InverseDynamics(args.before, args.after, args.width, args.layers).to(device)
+    if args.init_checkpoint is not None:
+        checkpoint = torch.load(args.init_checkpoint, map_location="cpu", weights_only=True)
+        saved_config = (
+            checkpoint["table_sha256"], checkpoint["ticks_per_decision"],
+            checkpoint["before"], checkpoint["after"], checkpoint.get("width", 64), checkpoint.get("layers", 2),
+        )
+        expected_config = (
+            metadata["table_sha256"], metadata["ticks_per_decision"], args.before, args.after, args.width, args.layers,
+        )
+        if saved_config != expected_config:
+            raise ValueError("The checkpoint action table, timing, and architecture must match the training configuration")
+        model.load_state_dict(checkpoint["model"])
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    groups = {"all": list(range(N_CLASSES)), "nexto": metadata["nexto_to_bin"], "added": metadata["added_ids"]}
+    weights = np.maximum(train_set.counts, 1).astype(np.float64) ** -args.class_balance
+    weighted_counts = train_set.counts * weights
+    loss_weights = torch.as_tensor(weights, dtype=torch.float32, device=device) if args.class_balance else None
+    parameters = sum(parameter.numel() for parameter in model.parameters())
+    report = {
+        "table_sha256": metadata["table_sha256"],
+        "context_before": args.before,
+        "context_after": args.after,
+        "seed": args.seed,
+        "batch_size": args.batch_size,
+        "width": args.width,
+        "layers": args.layers,
+        "parameters": parameters,
+        "class_balance": args.class_balance,
+        "init_checkpoint": str(args.init_checkpoint) if args.init_checkpoint is not None else None,
+        "loss_weights": weights.tolist(),
+        "added_label_fraction": float(train_set.counts[groups["added"]].sum() / len(train_set)),
+        "added_loss_weight_fraction": float(weighted_counts[groups["added"]].sum() / weighted_counts.sum()),
+        "device": str(device),
+        "threads": args.threads,
+        "train_episodes": [path.name for path in original_train_paths],
+        "extra_train_episodes": [str(path) for path in train_paths[len(original_train_paths):]],
+        "validation_episodes": [path.name for path in valid_paths],
+        "train_bin_counts": train_set.counts.tolist(),
+        "validation_bin_counts": valid_set.counts.tolist(),
+        "epochs": [],
+    }
+    print(f"Training on {len(train_paths)} episodes and {len(train_set)} labels. "
+          f"Validating on {len(valid_paths)} episodes and {len(valid_set)} labels.", flush=True)
+    print(f"{parameters:,} parameters | batch {args.batch_size} | "
+          f"{args.before + args.after + 2} states | "
+          f"added labels {report['added_label_fraction']:.1%} of data, "
+          f"{report['added_loss_weight_fraction']:.1%} of loss weight", flush=True)
+    start = perf_counter()
+    for epoch in range(1, args.epochs + 1):
+        epoch_start = perf_counter()
+        model.train()
+        for states, padding, labels in train_loader:
+            logits = model(states.to(device), padding.to(device))
+            loss = nn.functional.cross_entropy(logits, labels.to(device), weight=loss_weights)
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+        result = evaluate(model, valid_loader, groups, device)
+        result["seconds"] = perf_counter() - epoch_start
+        report["epochs"].append(result)
+        print(f"Epoch {epoch}/{args.epochs} | {result['seconds']:.1f}s | "
+              f"validation CE {result['cross_entropy']:.3f}", flush=True)
+        for split in ("nexto", "added"):
+            metrics = result[split]
+            top1 = f"{metrics['top1']:.1%}" if metrics["samples"] else "n/a"
+            top5 = f"{metrics['top5']:.1%}" if metrics["samples"] else "n/a"
+            print(f"  {split:>5} | top-1 {top1} | top-5 {top5} | {metrics['samples']} labels | "
+                  f"{metrics['bins_seen']}/{metrics['bins_total']} bins", flush=True)
+        report["training_seconds"] = perf_counter() - start
+        checkpoint = output / "idm.pt"
+        temporary = output / "idm.tmp"
+        torch.save({
+            "model": model.state_dict(), "before": args.before, "after": args.after,
+            "width": args.width, "layers": args.layers, "epoch": epoch,
+            "table_sha256": metadata["table_sha256"], "ticks_per_decision": metadata["ticks_per_decision"],
+        }, temporary)
+        temporary.replace(checkpoint)
+        temporary = output / "validation.tmp"
+        temporary.write_text(json.dumps(report, indent=2) + "\n")
+        temporary.replace(output / "validation.json")

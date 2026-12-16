@@ -1,0 +1,5 @@
+.idea/
+.local/
+.venv/
+__pycache__/
+runs/

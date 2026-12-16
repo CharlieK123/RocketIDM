@@ -1,0 +1,6 @@
+numpy>=1.26.4,<3
+torch>=2.6,<3
+rocketsim==2.2.1
+rlgym-api==2.0.0
+rlgym-rocket-league==2.0.1; python_version < "3.13"
+scipy>=1.15,<2

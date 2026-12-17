@@ -198,9 +198,10 @@ def audit_split_layer_a(
 
     for stem, sc in sidecars:
         ck = sc.get("checkpoint", {})
+        ck_fp = ck.get("table_sha256") or ck.get("table_fingerprint") or ""
         sig = (
             f"name={ck.get('name')} | arch={ck.get('arch')} | ep={ck.get('epoch')} | "
-            f"params={ck.get('parameters')} | fp={str(ck.get('table_fingerprint', ''))[:12]}"
+            f"params={ck.get('parameters')} | fp={str(ck_fp)[:12]}"
         )
         ckpt_signatures.setdefault(sig, []).append(stem)
 
@@ -213,8 +214,8 @@ def audit_split_layer_a(
             issues.append(f"sentinel={sc.get('invalid_action_sentinel')}")
         if abs(float(sc.get("gap_dt_threshold", -1.0)) - GAP_DT_THRESHOLD) > 1e-6:
             issues.append(f"gap_dt={sc.get('gap_dt_threshold')}")
-        if ck.get("table_fingerprint") != EXPECTED_FINGERPRINT:
-            issues.append(f"table_fp={ck.get('table_fingerprint')}")
+        if ck_fp != EXPECTED_FINGERPRINT:
+            issues.append(f"table_sha256={ck_fp}")
         if issues:
             schema_mismatches.append({"shard": stem, "issues": issues})
 
@@ -351,10 +352,12 @@ def _eval_jump_onsets(
     if L < 3:
         return {"gt_onsets": 0, "exact_hit1": 0, "pm1_hit1": 0, "pm1_hit5": 0, "pred_onsets": 0, "pred_pm1_tp": 0}
 
-    # Rising edge of ground-truth ability counter (exclude replay start frames)
+    # Rising edge of ground-truth ability counter across interval [t -> t+1]:
+    # pressing jump at interval t causes gt_active[t]==False -> gt_active[t+1]==True
+    # (matches b2_human_eval.py line 296). Exclude transitions into replay start frames.
     gt_rise = np.zeros(L, dtype=bool)
-    gt_rise[1:] = gt_active[1:] & (~gt_active[:-1])
-    gt_rise &= valid & live & (~replay_starts)
+    gt_rise[:-1] = (~gt_active[:-1]) & gt_active[1:] & (~replay_starts[1:])
+    gt_rise &= valid & live
 
     # Rising edge of predicted jump (exclude replay start frames)
     pr_rise = np.zeros(L, dtype=bool)
@@ -1077,9 +1080,29 @@ def print_summary(result: dict) -> None:
             f"  Tile seam check (n={ts['seam_n']}): seam boost={ts['seam_boost_acc']:.4f} flip={ts['seam_flip_rate']:.4f} conf={ts['seam_mean_conf']:.4f} "
             f"vs intr boost={ts['intr_boost_acc']:.4f} flip={ts['intr_flip_rate']:.4f} conf={ts['intr_mean_conf']:.4f}"
         )
+        print("  Team x Perspective (Blue vs Orange & L/R symmetry):")
+        for gk, gv in b["perspective_x_team"].items():
+            if gv["valid_rows"] == 0:
+                continue
+            lr = gv["lr_balance"]
+            print(
+                f"    {gk:16s}: n={gv['valid_rows']:,} | boost={gv['boost_acc']:.4f} | "
+                f"jump exact={gv['jump_exact_recall']:.4f} pm1_F1={gv['jump_pm1_f1_top1']:.4f} | "
+                f"L/R steer={lr['steer_neg_share_of_turns']:.4f} yaw={lr['yaw_neg_share_of_yaws']:.4f} roll={lr['roll_neg_share_of_rolls']:.4f}"
+            )
+        print("  Regime controls (Ground vs Air):")
+        for rk, rv in b["regime_controls"].items():
+            print(
+                f"    {rk:6s}: n={rv['n']:,} | conf={rv['mean_conf']:.4f} top5_mass={rv['mean_top5_mass']:.4f} | "
+                f"thr(-/0/+)={rv['throttle_neg_zero_pos']} str(-/0/+)={rv['steer_neg_zero_pos']} | "
+                f"pit={rv['pitch_nonzero']:.3f} yaw={rv['yaw_nonzero']:.3f} rol={rv['roll_nonzero']:.3f} | "
+                f"jmp={rv['jump_on']:.3f} bst={rv['boost_on']:.3f} hb={rv['handbrake_on']:.3f}"
+            )
         print("  Confidence calibration:")
         for k, v in b["confidence_calibration"].items():
             print(f"    conf {k:9s}: share={v['share']*100:5.1f}% | top5_mass={v['mean_top5_mass']:.4f} | boost_acc={v['boost_acc']:.4f}")
+    if result.get("cross_split"):
+        print(f"\n--- Cross-Split (GC vs Champ3) ---\n  {result['cross_split']}")
     print("=" * 78)
 
 

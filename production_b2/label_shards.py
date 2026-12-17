@@ -1056,6 +1056,8 @@ def main() -> None:
     ap.add_argument("--num-workers", type=int, default=1)
     ap.add_argument("--max-shards", type=int, default=0)
     ap.add_argument("--start-index", type=int, default=0)
+    ap.add_argument("--only-shards", nargs="+", default=None, help="Restrict run to specific shard stems (e.g. shard_00000 shard_00001)")
+    ap.add_argument("--overwrite", action="store_true", help="Re-label and overwrite shards even if already present in B2/out-dir")
     args = ap.parse_args()
 
     if args.download_only:
@@ -1117,14 +1119,18 @@ def main() -> None:
             shards = shards[: args.max_shards]
         assert shards, f"No shard_*.zst found in {args.local_dir}"
 
-        existing_remote = set(b2.list_prefix(up_pref)) if (b2 and up_pref) else set()
+        only_set = {s[:-4] if s.endswith(".zst") else s for s in args.only_shards} if args.only_shards else None
+        existing_remote = set(b2.list_prefix(up_pref)) if (b2 and up_pref and not args.overwrite) else set()
         todo_local = []
         for p in shards:
             stem = p.name[:-4]
-            if up_pref and f"{up_pref}{stem}.idm.json" in existing_remote:
+            if only_set is not None and stem not in only_set:
                 continue
-            if not up_pref and (args.out_dir / f"{stem}.idm.json").is_file() and (args.out_dir / f"{stem}.idm.npz.zst").is_file():
-                continue
+            if not args.overwrite:
+                if up_pref and f"{up_pref}{stem}.idm.json" in existing_remote:
+                    continue
+                if not up_pref and (args.out_dir / f"{stem}.idm.json").is_file() and (args.out_dir / f"{stem}.idm.npz.zst").is_file():
+                    continue
             todo_local.append(p)
         if len(todo_local) < len(shards):
             print(f"Skipping {len(shards)-len(todo_local)} already-labeled shards; {len(todo_local)} remaining.", flush=True)
@@ -1184,19 +1190,23 @@ def main() -> None:
     prefix = args.b2_prefix if args.b2_prefix.endswith("/") else args.b2_prefix + "/"
     all_files = b2.list_prefix(prefix)
     shard_zsts = sorted(f for f in all_files if f.endswith(".zst") and not f.endswith(".idm.npz.zst"))
-    existing_remote = set(b2.list_prefix(up_pref)) if up_pref else set()
+    only_set = {s[:-4] if s.endswith(".zst") else s for s in args.only_shards} if args.only_shards else None
+    existing_remote = set(b2.list_prefix(up_pref)) if (up_pref and not args.overwrite) else set()
 
     todo: list[tuple[str, str]] = []
     for idx, remote_zst in enumerate(shard_zsts):
         if idx % args.num_workers != args.worker_id:
             continue
         stem = remote_zst[len(prefix) : -4]
+        if only_set is not None and stem not in only_set:
+            continue
         out_zst = args.out_dir / f"{stem}.idm.npz.zst"
         out_json = args.out_dir / f"{stem}.idm.json"
-        if up_pref and f"{up_pref}{stem}.idm.json" in existing_remote:
-            continue
-        if not up_pref and out_json.is_file() and out_zst.is_file():
-            continue
+        if not args.overwrite:
+            if up_pref and f"{up_pref}{stem}.idm.json" in existing_remote:
+                continue
+            if not up_pref and out_json.is_file() and out_zst.is_file():
+                continue
         todo.append((remote_zst, stem))
 
     todo = todo[args.start_index :]

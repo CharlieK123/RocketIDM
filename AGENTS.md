@@ -37,7 +37,28 @@ Train a bidirectional inverse dynamics model (IDM) to infer Rocket League contro
   - Returns 5 object vectors of lengths `OBJ_LENGTHS = (18, 18, 9, 7, 170)` (self, opponent, ball, env, 34 pads × 5).
 - **Known collection & replay caveats**:
   - **Substitution flaw**: All 707,242 audited labels matched the sampler (`substitutions.json`), but the distance heuristic ignores wheel contact: 66% (9,428/14,270) of ground swaps changed throttle or steer by $\ge 1.0$, and 1,127 swaps left the two-rule target unchanged. Fifteen Nexto proposals have empty swap lists.
-  - **BC-shard cadence & precision gap**: Existing `Rocket_BC` shards are **10 Hz (100 ms) float16** (position quantization 1–4 game units), while RocketIDM trains at **15 Hz (67 ms) float32**. Synthetic whole-unit position rounding alone dropped the 625k mixed MLP from **32.8% → 22.4%** exact top-1; 50% rounded training augmentation recovered most of the drop (18.8% → 24.1% on 44k labels, −1.1 pts clean). Replay `can_jump`/`can_flip`/pad timers are also estimates.
+  - **BC-shard cadence & precision gap (RESOLVED against live Backblaze `BC-data-rl` `v2-15hz` shards)**:
+  - Verified directly on `v2-15hz/champ3/shard_00000.{zst,json,events.bin}`: Backblaze shards are **15 Hz (8 ticks, 66.7 ms nominal)**, **70-dim `float16` in raw `sprocket-carball` units** (`pos` in uu, `vel * 10`, `ang_vel * 1000`, `fwd/right/up` in `[-1, 1]`, `boost` in `0..255`), with `obj_lengths = (10, 26, 26, 8)`.
+  - **Four verified B2-vs-RocketSim schema facts**:
+    1. **`ang_vel` sign flip**: Backblaze `ang_vel / 1000` is `[-1, -1, +1]` relative to RocketSim's `[+1, +1, +1]` world angular velocity (`r = -0.979, -0.980, +0.980` across 29,813 human spin updates); `pos`, `vel/10`, gravity (`-655.7` vs `-650`), and orientation handedness (`dot(u × f, right) = +1.0000`) match RocketSim 1:1.
+    2. **Async ~12 Hz car rigid-body replication**: **19.16%** of moving human rows have frozen car `ReplicatedRBState` (`Δp = 0, Δv = 0`) even when `env.dt > 0`; actual car physics updates occur mostly every **10–11 ticks** (`10t: 59.3%`, `11t: 15.2%`, `8t: 9.8%`, `12t: 4.3%`).
+    3. **Odd/even ability counters**: `jump_active` (`0..62`), `dodge_active` (`0..55`), `double_jump_active` (`0..8`) are Unreal `ReplicatedActive` odd/even counters (`round(x) % 2 == 1` = active, NOT `> 0`); `boost_active` is a `0/1` boolean.
+    4. **Fragile `dp` channels fixed**: Clean-trained `native_v2` models crashed by ~32 pts under `b2_carball_f16` purely due to 6 sub-unit position-residual channels (`dp/3` and `(dp*15 - 0.5625*dv)/5`). Dropping those 6 channels (`native_v2_replay`, 86 dims) + 50% `b2_carball_f16` augmentation reduced the drop to **−0.07 pts** (Arm 5: **94.78%** true physics match & **3.86 uu** 10-step p90 drift under exact `b2_carball_f16`).
+
+### 5. Completed RTX 3060 GPU Experiment (`diagnostics/results/gpu_3060_experiment.json`)
+Unified 15 Hz dataset (`runs/gpu_3060`): **648,500** training labels (1,344 eps: 672 `swap20` + 672 `swap45`, 279/279 bins, both all-tick flags), 3 fixed holdouts (`val_native` 15,336, `val_swap20` 15,856, `val_swap45` 23,102), **1,378** screened counterfactual decisions (310 single-fit, 1,068 multi-fit) with full `fit[279]` + 279-bin endpoints, and **180** verified 10-step rollout anchors (90 ground, 90 airborne). All new arms: 2.20M-param Conv+Bidirectional Transformer (`width=192, layers=4, heads=6, ±8 context`, `class_balance=0`, 28 ep, seed 42).
+
+| Arm | Input Eval | Tier-1 Physics Match (1,378) | Single-Fit Exact (310) | 10-Step Rollout p90 (≤20 uu) | `val_swap45` Exact / Compat | Empty-Tank Boost-On Bias |
+|---|---|---:|---:|---:|---:|---:|
+| **Arm 1** (CE, `native_v2` 92d, ep 21) | Clean `f32` | 95.21% | **93.55%** | 6.09 uu (96.1%) | **35.30%** / 82.08% | 62.50% |
+| **Arm 2** (Equiv, `native_v2` 92d, ep 24) | Clean `f32` | **95.28%** | 92.90% | **3.17 uu** (97.2%) | 31.86% / **82.54%** | **32.61%** |
+| **Arm 5** (CE, `native_v2_replay` 86d + 50% `b2_f16`, ep 25) | Clean `f32` | 94.85% | 93.23% | 3.73 uu (**98.3%**) | 35.07% / 81.46% | 63.10% |
+| **Arm 4** (Legacy Desktop Raw-World, 119k, ep 100) | Clean `f32` | 70.83% | 62.90% | 76.78 uu (72.8%) | 24.26% / 63.67% | 68.01% |
+| **Arm 1** (CE, `native_v2`) | **Backblaze `b2_f16`** | 63.21% | 56.13% | 70.95 uu (57.8%) | 20.18% / 51.83% | — |
+| **Arm 5** (B2-Robust CE, `native_v2_replay`) | **Backblaze `b2_f16`** | **94.78%** | **92.90%** | **3.86 uu (98.3%)** | **35.06% / 81.40%** | 63.10% |
+
+- **Airborne mystery solved**: On Arm 1's 395 airborne/other counterfactuals, **35.2% (139/395)** were same-physics aliases (inert mid-air `steer`/`handbrake`/flip-locked axes), so true airborne physics match is **87.6–88.1%** (not 44%).
+- **Next stage (Production Backblaze IDM)**: Combine Arm 5 (`native_v2_replay` + `b2_carball_f16`) + Arm 2 (Two-Rule Equivalence Loss) + **async ~12 Hz car `RBState` replication & `env.dt` jitter simulation** + **4 row-synchronized B2 actor flags** (`boost_active`, odd/even `jump/dodge/double_jump`) + **contact-aware substitutions**, scaled to ~3M labels and a ~6M-param Conv+Transformer.
 
 ---
 

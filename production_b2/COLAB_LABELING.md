@@ -8,9 +8,10 @@ Label the full Backblaze `v2-15hz` corpus (`player` + `opponent` perspectives, T
 
 1. Open a new Colab notebook and select **Runtime → Change runtime type → A100 GPU** (High-RAM).
 2. Click the **key icon (Secrets)** in the left Colab sidebar and add 3 secrets (toggle **"Notebook access"** ON for all 3):
-   - `B2_BUCKET`
-   - `B2_KEY_ID`
+   - `B2_BUCKET` (`BC-data-rl`)
+   - `B2_KEY_ID` (**must be a Read & Write Application Key** on `BC-data-rl` so Colab can upload labeled shards back to Backblaze!)
    - `B2_APP_KEY`
+3. Upload our 21 MB winning checkpoint (`runs/production_b2/models/prod_b2_human_polish_6m/best_ema_compat.pt`) once to Backblaze `BC-data-rl` at `models/rocketidm_b2_polish_ep12.pt` (or upload it directly to your Google Drive and point `--checkpoint` to `/content/drive/MyDrive/best_ema_compat.pt`).
 
 ---
 
@@ -85,7 +86,7 @@ Open 3 Colab A100 tabs and pass `--num-workers 3` with `--worker-id 0`, `1`, and
   --num-workers 3
 ```
 
-*(Swap `v2-15hz/champ3/` → your GC1+/SSL prefix once Champ-3 finishes!)*
+*(Swap `v2-15hz/champ3/` → `v2-15hz/gc/` and `--upload-prefix v2-15hz-idm/gc/` once Champ-3 finishes!)*
 
 ---
 

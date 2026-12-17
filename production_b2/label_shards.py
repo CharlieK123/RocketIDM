@@ -64,6 +64,17 @@ _, TABLE = read_table(ROOT / "actions_279.csv")
 TABLE_FINGERPRINT = table_fingerprint(TABLE)
 
 
+def _fmt_duration(seconds: float) -> str:
+    s = max(0, int(round(seconds)))
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    if h > 0:
+        return f"{h}h {m:02d}m {sec:02d}s"
+    if m > 0:
+        return f"{m}m {sec:02d}s"
+    return f"{sec}s"
+
+
 def load_b2_credentials() -> dict[str, str]:
     """Load Backblaze credentials from environment variables (e.g. Colab Secrets) or .local/b2.env."""
     keys = ("B2_BUCKET", "B2_KEY_ID", "B2_APP_KEY")
@@ -389,15 +400,17 @@ class ShardLabeler:
         # Overlap CPU feature extraction of chunk k+1 with GPU inference of chunk k!
         t_feat_wait = 0.0
         t_gpu = 0.0
+        rows_done = 0
+        n_chunks = len(replay_chunks)
         with ThreadPoolExecutor(max_workers=cpu_workers) as feat_pool, ThreadPoolExecutor(max_workers=1) as coord_pool:
             if replay_chunks:
                 next_fut: Future | None = coord_pool.submit(_extract_chunk, replay_chunks[0], feat_pool)
-                for ci in range(len(replay_chunks)):
+                for ci in range(n_chunks):
                     tf0 = time.perf_counter()
                     segs = next_fut.result()
                     t_feat_wait += time.perf_counter() - tf0
 
-                    if ci + 1 < len(replay_chunks):
+                    if ci + 1 < n_chunks:
                         next_fut = coord_pool.submit(_extract_chunk, replay_chunks[ci + 1], feat_pool)
                     else:
                         next_fut = None
@@ -405,6 +418,17 @@ class ShardLabeler:
                     tg0 = time.perf_counter()
                     self._infer_chunk(segs, out_top1, out_conf, out_topk_ids, out_topk_probs, out_valid)
                     t_gpu += time.perf_counter() - tg0
+
+                    rows_done += sum(int(r["length"]) for r in replay_chunks[ci])
+                    pct = 100.0 * rows_done / max(N, 1)
+                    sh_el = time.perf_counter() - t0
+                    sh_eta = sh_el * (N - rows_done) / max(rows_done, 1)
+                    print(
+                        f"  ... {zst_path.stem}: {pct:5.1f}% ({rows_done:,}/{N:,} rows) | "
+                        f"elapsed {_fmt_duration(sh_el)} | shard ETA {_fmt_duration(sh_eta)}",
+                        end="\r" if ci + 1 < n_chunks else "\n",
+                        flush=True,
+                    )
 
         # Live sanity & real-human boost telemetry check on player (col 0)
         assert not np.isnan(out_conf).any(), "NaN detected in confidence scores!"
@@ -537,23 +561,41 @@ def main() -> None:
             shards = shards[: args.max_shards]
         assert shards, f"No shard_*.zst found in {args.local_dir}"
 
-        for i, zst_p in enumerate(shards, 1):
+        t_run0 = time.perf_counter()
+        recent_secs: list[float] = []
+        done_cnt = 0
+        todo_local = [
+            p
+            for p in shards
+            if not ((args.out_dir / f"{p.name[:-4]}.idm.json").is_file() and (args.out_dir / f"{p.name[:-4]}.idm.npz.zst").is_file())
+        ]
+        skipped_local = len(shards) - len(todo_local)
+        if skipped_local:
+            print(f"Skipping {skipped_local} already-labeled shards; {len(todo_local)} remaining.", flush=True)
+
+        for i, zst_p in enumerate(todo_local, 1):
             stem = zst_p.name[:-4]
             json_p = zst_p.with_suffix(".json")
             out_zst = args.out_dir / f"{stem}.idm.npz.zst"
             out_json = args.out_dir / f"{stem}.idm.json"
-            if out_json.is_file() and out_zst.is_file():
-                print(f"[{i}/{len(shards)}] {stem} already labeled, skipping.", flush=True)
-                continue
+            t_sh0 = time.perf_counter()
             sc = labeler.label_shard(zst_p, json_p, out_zst, out_json, cpu_workers=args.cpu_workers)
+            recent_secs.append(time.perf_counter() - t_sh0)
+            if len(recent_secs) > 10:
+                recent_secs.pop(0)
+            done_cnt += 1
             tm = sc["timing_seconds"]
             tl = sc["telemetry"]
+            elapsed = time.perf_counter() - t_run0
+            avg_s = sum(recent_secs) / len(recent_secs)
+            eta_s = avg_s * (len(todo_local) - done_cnt)
+            est_tot_s = elapsed + eta_s
+            pct = 100.0 * done_cnt / max(len(todo_local), 1)
             print(
-                f"[{i}/{len(shards)}] {stem}: {sc['valid_rows']:,}/{sc['rows']:,} valid | "
-                f"boost_acc={tl['boost_active_agreement']} conf={tl['mean_confidence_player']:.3f} "
-                f"(>=0.70:{tl['conf_ge_070_rate']*100:.1f}%) bins={tl['unique_bins_used']}/279 | "
-                f"{sc['output_bytes']/1e6:.1f} MB | {tm['total']:.1f}s "
-                f"(gpu={tm['inference_gpu']:.1f}s cpu_wait={tm['features_wait_cpu']:.1f}s, {tm['rows_per_sec']:,.0f} rows/s)",
+                f"[{pct:5.1f}% | {done_cnt}/{len(todo_local)}] {stem}: {sc['valid_rows']:,}/{sc['rows']:,} valid | "
+                f"boost={tl['boost_active_agreement']} conf={tl['mean_confidence_player']:.3f} | "
+                f"{sc['output_bytes']/1e6:.1f} MB | {tm['total']:.1f}s ({tm['rows_per_sec']:,.0f} rows/s) | "
+                f"elapsed {_fmt_duration(elapsed)} | ETA {_fmt_duration(eta_s)} | est total {_fmt_duration(est_tot_s)}",
                 flush=True,
             )
         return
@@ -633,10 +675,12 @@ def main() -> None:
 
     t_run0 = time.perf_counter()
     upload_futs: list[Future] = []
+    recent_secs: list[float] = []
     done_cnt = 0
     try:
         with ThreadPoolExecutor(max_workers=2) as up_pool:
             while True:
+                t_iter0 = time.perf_counter()
                 item = dl_queue.get()
                 if item is None:
                     break
@@ -661,15 +705,22 @@ def main() -> None:
                     upload_futs = still_running
 
                 done_cnt += 1
+                recent_secs.append(time.perf_counter() - t_iter0)
+                if len(recent_secs) > 10:
+                    recent_secs.pop(0)
                 tm = sc["timing_seconds"]
                 tl = sc["telemetry"]
-                avg_s = (time.perf_counter() - t_run0) / done_cnt
-                eta_h = avg_s * (len(todo) - done_cnt) / 3600.0
+                elapsed = time.perf_counter() - t_run0
+                avg_s = sum(recent_secs) / len(recent_secs)
+                eta_s = avg_s * (len(todo) - done_cnt)
+                est_tot_s = elapsed + eta_s
+                pct = 100.0 * done_cnt / max(len(todo), 1)
                 print(
-                    f"[{done_cnt}/{len(todo)}] {stem}: {sc['valid_rows']:,} valid | "
+                    f"[{pct:5.1f}% | {done_cnt}/{len(todo)}] {stem}: {sc['valid_rows']:,} valid | "
                     f"boost={tl['boost_active_agreement']} conf={tl['mean_confidence_player']:.3f} | "
                     f"{sc['output_bytes']/1e6:.1f} MB | {tm['total']:.1f}s (gpu={tm['inference_gpu']:.1f}s) | "
-                    f"avg={avg_s:.1f}s/sh ETA={eta_h:.1f}h",
+                    f"avg={avg_s:.1f}s/sh | elapsed {_fmt_duration(elapsed)} | "
+                    f"ETA {_fmt_duration(eta_s)} | est total {_fmt_duration(est_tot_s)}",
                     flush=True,
                 )
 
@@ -681,7 +732,11 @@ def main() -> None:
         if dl_err:
             raise dl_err[0]
 
-    print(f"Worker {args.worker_id}/{args.num_workers} finished {done_cnt} shards in {(time.perf_counter()-t_run0)/3600:.2f}h")
+    print(
+        f"Worker {args.worker_id}/{args.num_workers} finished 100.0% ({done_cnt} shards) "
+        f"in {_fmt_duration(time.perf_counter() - t_run0)}",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

@@ -198,12 +198,14 @@ class SeqIDM(nn.Module):
         cos, sin = self._get_rope(L, device, dtype)
         band = self._get_band_bias(L, device, dtype)
         if padding is not None:
-            # Combine static band mask [1, 1, L, L] with key padding [B, 1, 1, L]
-            # Keep self-position unmasked for padded queries so softmax never sees all -inf -> NaN
-            attn_bias = band.expand(B, 1, L, L).clone()
-            attn_bias.masked_fill_(padding[:, None, None, :], float("-inf"))
-            diag = torch.arange(L, device=device)
-            attn_bias[:, :, diag, diag] = 0.0
+            # Broadcast [1, 1, L, L] + [B, 1, 1, L] (fuses in Triton, zero giant .clone()!)
+            # Padded queries attend to themselves (diag=0) or valid keys; outputs at padded
+            # positions are masked out and never read.
+            key_mask = torch.zeros((B, 1, 1, L), device=device, dtype=dtype)
+            key_mask.masked_fill_(padding[:, None, None, :], float("-inf"))
+            attn_bias = band + key_mask
+            # Ensure padded queries always have at least one finite entry (key 0 is always valid since T>=2)
+            attn_bias[:, :, :, 0] = torch.where(padding[:, None, :], torch.zeros((), device=device, dtype=dtype), attn_bias[:, :, :, 0])
         else:
             attn_bias = band
 

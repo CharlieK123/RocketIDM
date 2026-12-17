@@ -21,7 +21,7 @@ Engineered for maximum A100 & RTX GPU utilization + parallel Backblaze batch I/O
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 import hashlib
 import io
 import json
@@ -306,7 +306,7 @@ class FastBoundaryCore(nn.Module):
 
 
 class _SeqTopKWrapper(nn.Module):
-    """Wrap SeqIDM so Top-K + logsumexp softmax run inside the compiled graph on GPU."""
+    """Wrap SeqIDM so fast fp16 Top-K + shifted softmax run inside the compiled graph on GPU."""
 
     def __init__(self, seq_model: SeqIDM, top_k: int):
         super().__init__()
@@ -314,11 +314,34 @@ class _SeqTopKWrapper(nn.Module):
         self.top_k = top_k
 
     def forward(self, x: torch.Tensor, padding: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-        logits = self.seq_model(x, padding).float()
+        logits = self.seq_model(x, padding)
         vals, idxs = torch.topk(logits, k=self.top_k, dim=-1)
-        lse = torch.logsumexp(logits, dim=-1, keepdim=True)
-        probs = torch.exp(vals - lse).to(torch.float16)
+        mx = vals[..., :1]
+        denom = torch.exp(logits - mx).sum(dim=-1, keepdim=True, dtype=torch.float32)
+        probs = (torch.exp((vals - mx).float()) / denom).to(torch.float16)
         return idxs.to(torch.int16), probs
+
+
+def _extract_replay_batch_proc(args_tuple: tuple[np.ndarray, list[tuple[int, int, str]]]) -> list[tuple[int, np.ndarray, bool]]:
+    """Top-level picklable worker for ProcessPoolExecutor (zero Python GIL contention!)."""
+    chunk_arr, rep_specs = args_tuple
+    out: list[tuple[int, np.ndarray, bool]] = []
+    for g_start, rel_start, length, self_team in rep_specs:
+        if length < 2:
+            continue
+        blk = chunk_arr[rel_start : rel_start + length]
+        dt = blk[:, 69].astype(np.float32)
+        gap_idx = np.flatnonzero(dt[1:] > GAP_DT_THRESHOLD) + 1
+        cuts = [0] + gap_idx.tolist() + [length]
+        swap_po = self_team != "blue"
+        for a, b in zip(cuts[:-1], cuts[1:]):
+            if b - a < 2:
+                continue
+            sub = blk[a:b]
+            raw41, actors, hit_team, sub_dt = shard_to_b2_inputs(sub, self_team)
+            feats = extract_b2_features(raw41, actors, hit_team, sub_dt, quantize_b2=False).astype(np.float16)
+            out.append((g_start + a, feats, swap_po))
+    return out
 
 
 class ShardLabeler:
@@ -381,11 +404,13 @@ class ShardLabeler:
             )
             seq_m.load_state_dict(ck["model"])
             seq_m.to(device=device, dtype=dtype).eval()
-            self.seq_padded = _SeqTopKWrapper(seq_m, top_k=self.top_k).to(device).eval()
+            self.seq_padded_raw = _SeqTopKWrapper(seq_m, top_k=self.top_k).to(device).eval()
             if use_compile and device.type == "cuda":
-                self.seq_tiled = torch.compile(self.seq_padded, fullgraph=True, mode="default")
+                self.seq_tiled = torch.compile(self.seq_padded_raw, fullgraph=True, mode="default")
+                self.seq_padded = torch.compile(self.seq_padded_raw, dynamic=True, mode="default")
             else:
-                self.seq_tiled = self.seq_padded
+                self.seq_tiled = self.seq_padded_raw
+                self.seq_padded = self.seq_padded_raw
             return
 
         if batch_size <= 0:
@@ -470,7 +495,9 @@ class ShardLabeler:
         # Each meta entry: (g_start, out_col, tile_s, l_cut, r_cut)
         long_meta: list[tuple[int, int, int, int, int]] = []
 
-        short_buckets: dict[int, list[tuple[np.ndarray, int, int, int]]] = {64: [], 128: [], 256: [], 512: []}
+        short_buckets: dict[int, list[tuple[np.ndarray, int, int, int]]] = {
+            64: [], 128: [], 192: [], 256: [], 320: [], 384: [], 448: [], 512: [],
+        }
 
         for g_start, f, swap_po in chunk_segs:
             T = f.shape[0]
@@ -489,7 +516,7 @@ class ShardLabeler:
                         long_tiles.append(seq[s : s + L_tile])
                         long_meta.append((g_start, dst_col, s, l_cut, r_cut))
                 else:
-                    bk = 64 if T <= 64 else 128 if T <= 128 else 256 if T <= 256 else 512
+                    bk = ((T + 63) // 64) * 64
                     short_buckets[bk].append((seq, g_start, dst_col, T))
 
         B_tile = self.batch_size
@@ -685,6 +712,7 @@ class ShardLabeler:
         json_path: Path,
         cpu_workers: int = 8,
         chunk_rows: int = 120_000,
+        proc_pool: ProcessPoolExecutor | None = None,
     ) -> tuple[dict[str, np.ndarray], dict]:
         """Decompress, extract features, and run GPU inference — returns (payload, sidecar_base)."""
         t0 = time.perf_counter()
@@ -727,6 +755,25 @@ class ShardLabeler:
             return self._extract_replay_segments(arr[s : s + L], s, rep.get("self_team", "blue"))
 
         def _extract_chunk(reps: list[dict], pool: ThreadPoolExecutor):
+            if proc_pool is not None and len(reps) >= 2:
+                # Split into cpu_workers contiguous sub-batches for GIL-free multi-process extraction
+                k = min(cpu_workers, len(reps))
+                jobs = []
+                step = max(1, (len(reps) + k - 1) // k)
+                for a in range(0, len(reps), step):
+                    sub_reps = reps[a : a + step]
+                    valid_r = [r for r in sub_reps if int(r["start"]) + int(r["length"]) <= N and int(r["length"]) >= 2]
+                    if not valid_r:
+                        continue
+                    lo = min(int(r["start"]) for r in valid_r)
+                    hi = max(int(r["start"]) + int(r["length"]) for r in valid_r)
+                    sub_arr = np.ascontiguousarray(arr[lo:hi])
+                    specs = [(int(r["start"]), int(r["start"]) - lo, int(r["length"]), r.get("self_team", "blue")) for r in valid_r]
+                    jobs.append((sub_arr, specs))
+                segs = []
+                for s_list in proc_pool.map(_extract_replay_batch_proc, jobs):
+                    segs.extend(s_list)
+                return segs
             segs = []
             for s_list in pool.map(_extract_one, reps):
                 segs.extend(s_list)
@@ -1037,6 +1084,11 @@ def main() -> None:
         print(f"Downloading checkpoint from B2: {args.checkpoint_b2} -> {args.checkpoint}", flush=True)
         b2.download(args.checkpoint_b2, args.checkpoint)
 
+    # Create GIL-free ProcessPoolExecutor on Linux BEFORE CUDA initialization (avoids CUDA fork errors!)
+    feat_proc_pool: ProcessPoolExecutor | None = None
+    if sys.platform != "win32" and args.cpu_workers > 1:
+        feat_proc_pool = ProcessPoolExecutor(max_workers=args.cpu_workers)
+
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     labeler = ShardLabeler(
         args.checkpoint,
@@ -1097,7 +1149,9 @@ def main() -> None:
                 out_zst = args.out_dir / f"{stem}.idm.npz.zst"
                 out_json = args.out_dir / f"{stem}.idm.json"
                 t_sh0 = time.perf_counter()
-                payload, sc = labeler.compute_shard_arrays(zst_p, json_p, cpu_workers=args.cpu_workers)
+                payload, sc = labeler.compute_shard_arrays(
+                    zst_p, json_p, cpu_workers=args.cpu_workers, proc_pool=feat_proc_pool
+                )
 
                 sem.acquire()
                 bg_futs.append(io_pool.submit(_bg_save, payload, sc, out_zst, out_json, stem))
@@ -1228,7 +1282,9 @@ def main() -> None:
                 out_zst = args.out_dir / f"{stem}.idm.npz.zst"
                 out_json = args.out_dir / f"{stem}.idm.json"
                 try:
-                    payload, sc = labeler.compute_shard_arrays(loc_zst, loc_json, cpu_workers=args.cpu_workers)
+                    payload, sc = labeler.compute_shard_arrays(
+                        loc_zst, loc_json, cpu_workers=args.cpu_workers, proc_pool=feat_proc_pool
+                    )
                 finally:
                     loc_zst.unlink(missing_ok=True)
                     loc_json.unlink(missing_ok=True)
@@ -1268,6 +1324,8 @@ def main() -> None:
     finally:
         stop_ev.set()
         prefetch_thread.join(timeout=10)
+        if feat_proc_pool is not None:
+            feat_proc_pool.shutdown(wait=False)
         if dl_err:
             raise dl_err[0]
 

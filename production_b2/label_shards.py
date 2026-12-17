@@ -366,8 +366,8 @@ class ShardLabeler:
         self.boundary_core = FastBoundaryCore(interior).to(device).eval()
 
         if use_compile and device.type == "cuda":
-            # Static fixed batch_size interior core -> fullgraph CUDA graph compilation!
-            self.interior_core = torch.compile(interior, fullgraph=True, mode="reduce-overhead")
+            # Static fixed batch_size interior core -> fast fused Triton graph (no dynamic guards!)
+            self.interior_core = torch.compile(interior, fullgraph=True, mode="default")
         else:
             self.interior_core = interior
 
@@ -1001,22 +1001,31 @@ def main() -> None:
         return
 
     # 12-thread parallel batch downloader keeping up to `prefetch_shards` ready on local SSD
-    ready_q: queue.Queue = queue.Queue(maxsize=max(4, args.prefetch_shards))
+    # Deadlock-free design: workers push directly to ready_q as soon as each shard finishes!
+    ready_q: queue.Queue = queue.Queue()
     dl_sem = threading.Semaphore(max(4, args.prefetch_shards))
     stop_ev = threading.Event()
     dl_err: list[BaseException] = []
 
-    def _download_worker(remote_zst: str, stem: str):
-        loc_zst = tmp_cache / f"{stem}.zst"
-        loc_json = tmp_cache / f"{stem}.json"
-        b2.download(remote_zst, loc_zst)
-        b2.download(remote_zst[:-4] + ".json", loc_json)
-        return stem, loc_zst, loc_json
+    def _download_worker(remote_zst: str, stem: str) -> None:
+        if stop_ev.is_set():
+            dl_sem.release()
+            return
+        try:
+            loc_zst = tmp_cache / f"{stem}.zst"
+            loc_json = tmp_cache / f"{stem}.json"
+            b2.download(remote_zst, loc_zst)
+            b2.download(remote_zst[:-4] + ".json", loc_json)
+            ready_q.put((stem, loc_zst, loc_json))
+        except BaseException as exc:
+            dl_err.append(exc)
+            stop_ev.set()
+            dl_sem.release()
 
     def _prefetch_coordinator() -> None:
         try:
             with ThreadPoolExecutor(max_workers=args.dl_workers) as dl_pool:
-                in_flight: list[Future] = []
+                futs: list[Future] = []
                 for remote_zst, stem in todo:
                     if stop_ev.is_set():
                         break
@@ -1024,14 +1033,9 @@ def main() -> None:
                     if stop_ev.is_set():
                         dl_sem.release()
                         break
-                    in_flight.append(dl_pool.submit(_download_worker, remote_zst, stem))
-                    # Drain completed downloads in order (or any completed) into ready_q
-                    while in_flight and in_flight[0].done():
-                        ready_q.put(in_flight.pop(0).result())
-                for f in in_flight:
-                    if stop_ev.is_set():
-                        break
-                    ready_q.put(f.result())
+                    futs.append(dl_pool.submit(_download_worker, remote_zst, stem))
+                for f in futs:
+                    f.result()
         except BaseException as exc:
             dl_err.append(exc)
         finally:

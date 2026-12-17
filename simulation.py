@@ -57,18 +57,32 @@ def reset(engine: RocketSimEngine) -> GameState:
     return state
 
 
-def step(engine: RocketSimEngine, controls: np.ndarray, audit: bool = False) -> GameState:
+def step(engine: RocketSimEngine, controls: np.ndarray, audit: bool = False,
+         grounded_throughout: np.ndarray | None = None,
+         empty_boost_throughout: np.ndarray | None = None) -> GameState:
     """Apply controls immediately and hold them through the whole interval."""
     start_tick = engine.state.tick_count
-    if audit:
+    if audit or grounded_throughout is not None or empty_boost_throughout is not None:
+        cars = tuple(engine._cars[agent] for agent in AGENTS)
+        initial = [car.get_state() for car in cars]
+        if grounded_throughout is not None:
+            grounded_throughout[:] = [state.is_on_ground for state in initial]
+        if empty_boost_throughout is not None:
+            empty_boost_throughout[:] = [state.boost <= 0 for state in initial]
+        inputs = dict(zip(AGENTS, controls[:, None, :], strict=True))
         for _ in range(TICKS_PER_DECISION):
-            state = engine.step(dict(zip(AGENTS, controls[:, None, :], strict=True)), {})
-            # Read the last controls consumed by RocketSim physics after each tick.
-            applied = np.asarray([
-                [getattr(car.get_state().last_controls, field) for field in CONTROL_FIELDS]
-                for car in (engine._cars[agent] for agent in AGENTS)
-            ], dtype=np.float32)
-            np.testing.assert_array_equal(applied, controls)
+            state = engine.step(inputs, {})
+            car_states = [car.get_state() for car in cars]
+            if grounded_throughout is not None:
+                grounded_throughout &= [car_state.is_on_ground for car_state in car_states]
+            if empty_boost_throughout is not None:
+                empty_boost_throughout &= [car_state.boost <= 0 for car_state in car_states]
+            if audit:
+                applied = np.asarray([
+                    [getattr(car_state.last_controls, field) for field in CONTROL_FIELDS]
+                    for car_state in car_states
+                ], dtype=np.float32)
+                np.testing.assert_array_equal(applied, controls)
     else:
         repeated = np.repeat(controls[:, None, :], TICKS_PER_DECISION, axis=1)
         state = engine.step(dict(zip(AGENTS, repeated, strict=True)), {})

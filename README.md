@@ -30,6 +30,10 @@ The collector expects a new output directory. It writes one NPZ per episode and 
 
 Use `--extra-data` for each additional collection and `--output` for the new model and report. With the same seed, the original `--data` collection supplies the same validation episodes and the additional episodes go into training.
 
+For the ground-equivalence experiment, collect with `--record-ground-contact`. This records a contact flag for each car at the start and through all eight physics ticks. Train on that collection with `--ground-equivalence` to accept any bin with the same throttle, steer, jump, boost, and handbrake when contact held throughout and jump was off. The trainer reports exact and compatible scores on that collection, including when training with the exact-bin objective.
+
+Collect with `--record-empty-boost` to record whether each tank stayed empty through all eight ticks. Train with `--empty-boost-equivalence` to accept either boost-button value on those transitions. If the car gains fuel during the interval, the recorded button still matters. The two training flags can be used together.
+
 ## Desktop handoff
 
 Copy `runs/coverage`, `runs/expanded-collection`, `runs/tenfold-collection`, and `runs/balanced-collection` to reuse all 1,344 episodes. To regenerate the datasets, use the pilot collection command and these additional collections with the same Nexto adapter.

@@ -13,6 +13,10 @@ N_NEXTO = 90
 CONTROL_FIELDS = ("throttle", "steer", "pitch", "yaw", "roll", "jump", "boost", "handbrake")
 
 
+def table_fingerprint(controls: np.ndarray) -> str:
+    return hashlib.sha256(controls.astype("<f4", copy=False).tobytes()).hexdigest()
+
+
 def read_table(path: Path) -> tuple[list[str], np.ndarray]:
     with path.open(newline="") as file:
         rows = sorted(csv.DictReader(file), key=lambda row: int(row["idx"]))
@@ -59,7 +63,7 @@ class ActionSpace:
         reachable = set().union(*(set(ids.tolist()) for ids in substitutes))
         if reachable != allowed:
             raise ValueError(f"Added bins missing from all substitution lists: {sorted(allowed - reachable)}")
-        fingerprint = hashlib.sha256(controls.astype("<f4", copy=False).tobytes()).hexdigest()
+        fingerprint = table_fingerprint(controls)
         return cls(controls, nexto_to_bin, added, tuple(substitutes), fingerprint)
 
     def sample(self, proposed: np.ndarray, probability: float, rng: np.random.Generator,

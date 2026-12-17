@@ -37,13 +37,22 @@ def collect(args):
             ticks = [state.tick_count]
             labels = []
             proposals = []
+            contact = []
+            empty_boost = []
             previous = np.zeros((2, 8), dtype=np.float32)
             for _ in range(args.episode_steps):
                 proposed = bot.decide(state, previous, beta=args.beta)
                 label = space.sample(proposed, args.explore, rng, counts)
                 controls = space.controls[label]
                 audit = audit_steps < args.audit_steps
-                state = step(engine, controls, audit=audit)
+                grounded = np.empty(len(label), dtype=bool) if args.record_ground_contact else None
+                empty = np.empty(len(label), dtype=bool) if args.record_empty_boost else None
+                state = step(engine, controls, audit=audit, grounded_throughout=grounded,
+                             empty_boost_throughout=empty)
+                if grounded is not None:
+                    contact.append(grounded)
+                if empty is not None:
+                    empty_boost.append(empty)
                 audit_steps += int(audit)
                 features.append(pack_state(state))
                 ticks.append(state.tick_count)
@@ -54,9 +63,15 @@ def collect(args):
                 previous = controls
                 if state.goal_scored:
                     break
+            interval_flags = {}
+            if args.record_ground_contact:
+                interval_flags["grounded_throughout"] = np.asarray(contact)
+            if args.record_empty_boost:
+                interval_flags["empty_boost_throughout"] = np.asarray(empty_boost)
             np.savez_compressed(
                 args.output / f"episode-{episode:05}.npz", states=features, ticks=ticks,
                 labels=np.asarray(labels, dtype=np.int16), proposals=np.asarray(proposals, dtype=np.int16),
+                **interval_flags,
             )
     finally:
         engine.close()
@@ -72,6 +87,8 @@ def collect(args):
         "ticks_per_decision": TICKS_PER_DECISION,
         "audited_intervals": audit_steps,
         "audited_physics_ticks": audit_steps * TICKS_PER_DECISION,
+        "records_ground_contact": args.record_ground_contact,
+        "records_empty_boost": args.record_empty_boost,
         "labels": int(counts.sum()),
         "nexto_bins_seen": int(np.count_nonzero(counts[space.nexto_to_bin])),
         "added_bins_seen": int(np.count_nonzero(counts[space.added])),
@@ -117,6 +134,10 @@ def main():
     collector.add_argument("--episodes", type=int, default=40)
     collector.add_argument("--episode-steps", type=int, default=300)
     collector.add_argument("--audit-steps", type=int, default=128)
+    collector.add_argument("--record-ground-contact", action="store_true",
+                           help="record whether each car stays grounded for the full action interval")
+    collector.add_argument("--record-empty-boost", action="store_true",
+                           help="record whether each car has an empty boost tank for the full action interval")
     collector.add_argument("--explore", type=float, default=0.2)
     collector.add_argument("--beta", type=float, default=0.8)
     collector.add_argument("--seed", type=int, default=7)
@@ -137,6 +158,11 @@ def main():
     trainer.add_argument("--layers", type=int, default=3, help="Transformer encoder layers")
     trainer.add_argument("--class-balance", type=float, default=0.5,
                          help="inverse-frequency loss exponent, from 0 (unweighted) to 1")
+    trainer.add_argument("--ground-equivalence", action="store_true",
+                         help="accept bins differing only in pitch, yaw, or roll on ground-only transitions")
+    trainer.add_argument("--empty-boost-equivalence", action="store_true",
+                         help="ignore the boost button on transitions with an empty tank throughout")
+    trainer.add_argument("--table", type=Path, default=ROOT / "actions_279.csv")
     trainer.add_argument("--device", default="cpu")
     trainer.add_argument("--compile", action="store_true", help="compile the model with PyTorch Inductor")
     trainer.add_argument("--threads", type=int, default=2)

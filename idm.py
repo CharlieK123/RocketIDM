@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
 
-from actions import N_CLASSES
+from actions import N_CLASSES, read_table, table_fingerprint
 
 BALL_FEATURES = 9
 CAR_FEATURES = 16
@@ -29,8 +29,10 @@ def viewpoints(states):
 
 
 class Windows(Dataset):
-    def __init__(self, episodes, before, after):
+    def __init__(self, episodes, before, after, ground_only=None, empty_boost=None):
         self.episodes = episodes
+        self.ground_only = ground_only
+        self.empty_boost = empty_boost
         self.offsets = np.arange(-before, after + 2)
         self.ends = np.cumsum([labels.size for _, labels in episodes])
         self.counts = np.bincount(np.concatenate([labels.ravel() for _, labels in episodes]), minlength=N_CLASSES)
@@ -47,7 +49,13 @@ class Windows(Dataset):
         padding = (positions < 0) | (positions >= len(states))
         window = states[np.clip(positions, 0, len(states) - 1), player].copy()
         window[padding] = 0
-        return window, padding, np.int64(labels[decision, player])
+        example = window, padding, np.int64(labels[decision, player])
+        if self.ground_only is not None or self.empty_boost is not None:
+            ground = self.ground_only[episode][decision, player] if self.ground_only is not None else np.bool_(False)
+            example = (*example, ground)
+        if self.empty_boost is not None:
+            return (*example, self.empty_boost[episode][decision, player])
+        return example
 
 
 class InverseDynamics(nn.Module):
@@ -68,10 +76,18 @@ class InverseDynamics(nn.Module):
         return self.head(torch.cat((center, difference), dim=-1))
 
 
-def load_episode(path, metadata):
+def load_episode(path, metadata, *, include_ground=False, include_empty_boost=False):
     with np.load(path) as episode:
         states, labels = episode["states"], episode["labels"]
         ticks, proposals = episode["ticks"], episode["proposals"]
+        flags = []
+        for field, requested in (("grounded_throughout", include_ground),
+                                 ("empty_boost_throughout", include_empty_boost)):
+            if requested:
+                flag = episode.get(field)
+                if flag is None or flag.shape != labels.shape or flag.dtype != np.dtype(bool):
+                    raise ValueError(f"Invalid {field} data in {path}")
+                flags.append(flag)
     if (
         states.shape != (len(labels) + 1, STATE_WIDTH)
         or ticks.shape != (len(states),)
@@ -88,25 +104,65 @@ def load_episode(path, metadata):
     original = np.isin(labels, metadata["nexto_to_bin"])
     if np.any(labels[original] != base_ids[original]):
         raise ValueError(f"Original labels do not match their Nexto proposals in {path}")
-    return viewpoints(states), labels
+    return viewpoints(states), labels, *flags
+
+
+def action_equivalence_masks(controls):
+    """Bit 0 ignores air axes. Bit 1 ignores the boost button."""
+    ignore = ((), (2, 3, 4), (6,), (2, 3, 4, 6))
+    masks = []
+    for omitted in ignore:
+        fields = [field for field in range(controls.shape[1]) if field not in omitted]
+        kept = controls[:, fields]
+        masks.append(np.all(kept[:, None, :] == kept[None, :, :], axis=-1))
+    return np.stack(masks)
+
+
+def equivalence_loss(logits, labels, compatible, weights):
+    losses = logits.logsumexp(dim=1) - logits.masked_fill(~compatible, -torch.inf).logsumexp(dim=1)
+    if weights is None:
+        return losses.mean()
+    sample_weights = weights[labels]
+    return (sample_weights * losses).sum() / sample_weights.sum()
 
 
 @torch.inference_mode()
-def evaluate(model, loader, groups, device):
+def evaluate(model, loader, groups, device, equivalence_masks=None):
     model.eval()
     count = torch.zeros(N_CLASSES, dtype=torch.long)
     top1 = torch.zeros_like(count)
     top3 = torch.zeros_like(count)
     top5 = torch.zeros_like(count)
     loss = 0.0
-    for states, padding, label in loader:
+    condition_scores = {}
+    for batch in loader:
+        states, padding, label = batch[:3]
         logits = model(states.to(device), padding.to(device))
         loss += nn.functional.cross_entropy(logits, label.to(device), reduction="sum").item()
         predicted = logits.topk(5, dim=-1).indices.cpu()
+        exact = predicted == label[:, None]
+        exact_hits = torch.stack((exact[:, 0], exact[:, :3].any(dim=1), exact.any(dim=1)), dim=1)
         count += torch.bincount(label, minlength=N_CLASSES)
-        top1 += torch.bincount(label[predicted[:, 0] == label], minlength=N_CLASSES)
-        top3 += torch.bincount(label[(predicted[:, :3] == label[:, None]).any(dim=1)], minlength=N_CLASSES)
-        top5 += torch.bincount(label[(predicted == label[:, None]).any(dim=1)], minlength=N_CLASSES)
+        top1 += torch.bincount(label[exact_hits[:, 0]], minlength=N_CLASSES)
+        top3 += torch.bincount(label[exact_hits[:, 1]], minlength=N_CLASSES)
+        top5 += torch.bincount(label[exact_hits[:, 2]], minlength=N_CLASSES)
+        if equivalence_masks is not None:
+            ground_only = batch[3]
+            condition = ground_only.long()
+            categories = {"ground_only": ground_only, "other_transitions": ~ground_only,
+                          "all_transitions": torch.ones_like(ground_only)}
+            if len(batch) == 5:
+                empty_boost = batch[4]
+                condition += 2 * empty_boost.long()
+                categories.update(empty_boost=empty_boost, boost_available=~empty_boost)
+            compatible = equivalence_masks[condition[:, None], label[:, None], predicted]
+            compatible_hits = torch.stack((compatible[:, 0], compatible[:, :3].any(dim=1),
+                                           compatible.any(dim=1)), dim=1)
+            for name, contact in categories.items():
+                row = condition_scores.setdefault(name, torch.zeros(7, dtype=torch.long))
+                row[0] += contact.sum()
+                row[1:4] += exact_hits[contact].sum(dim=0)
+                row[4:7] += compatible_hits[contact].sum(dim=0)
     result = {"cross_entropy": loss / count.sum().item()}
     for group, ids in groups.items():
         support = count[ids]
@@ -122,7 +178,28 @@ def evaluate(model, loader, groups, device):
             "top5": top5[ids].sum().item() / n if n else None,
             "macro_recall": (top1[ids][observed] / support[observed]).mean().item() if n else None,
         }
+    if condition_scores:
+        keys = ("exact_top1", "exact_top3", "exact_top5", "compatible_top1", "compatible_top3", "compatible_top5")
+        for name, row in condition_scores.items():
+            n = row[0].item()
+            result[name] = {"samples": n, **dict(zip(keys, (row[1:] / n).tolist() if n else [None] * 6, strict=True))}
     return result
+
+
+def make_windows(paths, metadata, before, after, controls=None, *, include_ground=True, include_empty_boost=False):
+    if controls is None:
+        return Windows([load_episode(path, metadata) for path in paths], before, after)
+    episodes, ground_only, empty_boost = [], [], []
+    for path in paths:
+        states, labels, *flags = load_episode(path, metadata, include_ground=include_ground,
+                                             include_empty_boost=include_empty_boost)
+        episodes.append((states, labels))
+        if include_ground:
+            ground_only.append(flags[0] & (controls[labels, 5] == 0))
+        if include_empty_boost:
+            empty_boost.append(flags[-1])
+    return Windows(episodes, before, after, ground_only if include_ground else None,
+                   empty_boost if include_empty_boost else None)
 
 
 def collection(directory):
@@ -149,19 +226,36 @@ def train_and_validate(args):
     train_paths = [paths[i] for i in permutation[n_valid:]]
     valid_paths = [paths[i] for i in permutation[:n_valid]]
     original_train_paths = list(train_paths)
+    has_contact = metadata.get("records_ground_contact", False)
+    has_empty_boost = metadata.get("records_empty_boost", False)
     required_metadata = ("table_sha256", "ticks_per_decision", "nexto_to_bin", "added_ids")
     for directory in args.extra_data:
         extra, extra_paths = collection(directory)
         if any(extra[key] != metadata[key] for key in required_metadata):
             raise ValueError(f"Incompatible action table or tick rate at {directory}")
+        has_contact &= extra.get("records_ground_contact", False)
+        has_empty_boost &= extra.get("records_empty_boost", False)
         train_paths.extend(extra_paths)
     if len({path.resolve() for path in train_paths + valid_paths}) != len(train_paths) + len(valid_paths):
         raise ValueError("The collections contain repeated episodes")
+    if args.ground_equivalence and not has_contact:
+        raise ValueError("--ground-equivalence requires collections made with --record-ground-contact")
+    if args.empty_boost_equivalence and not has_empty_boost:
+        raise ValueError("--empty-boost-equivalence requires collections made with --record-empty-boost")
+    controls, equivalence_masks, training_groups = None, None, None
+    if has_contact or has_empty_boost:
+        _, controls = read_table(args.table)
+        if table_fingerprint(controls) != metadata["table_sha256"]:
+            raise ValueError("The supplied action table does not match the collection fingerprint")
+        equivalence_masks = torch.from_numpy(action_equivalence_masks(controls))
+        if args.ground_equivalence or args.empty_boost_equivalence:
+            training_groups = equivalence_masks.to(device)
     output = args.output or args.data
     if args.output is not None:
         output.mkdir(parents=True)
     train_set, valid_set = (
-        Windows([load_episode(path, metadata) for path in split], args.before, args.after)
+        make_windows(split, metadata, args.before, args.after, controls, include_ground=has_contact,
+                     include_empty_boost=has_empty_boost)
         for split in (train_paths, valid_paths)
     )
     train_loader = DataLoader(train_set, batch_size=args.batch_size, shuffle=True)
@@ -197,6 +291,13 @@ def train_and_validate(args):
         "layers": args.layers,
         "parameters": parameters,
         "class_balance": args.class_balance,
+        "ground_equivalence": args.ground_equivalence,
+        "empty_boost_equivalence": args.empty_boost_equivalence,
+        "compatibility_rules": {"ground_air_axes": has_contact, "empty_tank_boost_button": has_empty_boost},
+        "ground_only_train_labels": (sum(int(mask.sum()) for mask in train_set.ground_only)
+                                     if has_contact else None),
+        "empty_boost_train_labels": (sum(int(mask.sum()) for mask in train_set.empty_boost)
+                                     if has_empty_boost else None),
         "init_checkpoint": str(args.init_checkpoint) if args.init_checkpoint is not None else None,
         "loss_weights": weights.tolist(),
         "added_label_fraction": float(train_set.counts[groups["added"]].sum() / len(train_set)),
@@ -221,13 +322,23 @@ def train_and_validate(args):
     for epoch in range(1, args.epochs + 1):
         epoch_start = perf_counter()
         model.train()
-        for states, padding, labels in train_loader:
+        for batch in train_loader:
+            states, padding, labels = batch[:3]
             logits = model(states.to(device), padding.to(device))
-            loss = nn.functional.cross_entropy(logits, labels.to(device), weight=loss_weights)
+            labels = labels.to(device)
+            if training_groups is None:
+                loss = nn.functional.cross_entropy(logits, labels, weight=loss_weights)
+            else:
+                condition = torch.zeros_like(labels)
+                if args.ground_equivalence:
+                    condition += batch[3].to(device=device, dtype=torch.long)
+                if args.empty_boost_equivalence:
+                    condition += 2 * batch[4].to(device=device, dtype=torch.long)
+                loss = equivalence_loss(logits, labels, training_groups[condition, labels], loss_weights)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             optimizer.step()
-        result = evaluate(model, valid_loader, groups, device)
+        result = evaluate(model, valid_loader, groups, device, equivalence_masks)
         result["seconds"] = perf_counter() - epoch_start
         report["epochs"].append(result)
         print(f"Epoch {epoch}/{args.epochs} | {result['seconds']:.1f}s | "

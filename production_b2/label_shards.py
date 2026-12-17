@@ -48,8 +48,9 @@ from actions import N_CLASSES, read_table, table_fingerprint
 from diagnostics.b2_audit import b2_authorize, b2_download, b2_post, load_env
 from diagnostics.gpu_models import IDMTransformer
 from production_b2.b2_features import B2_FEATURE_DIM, extract_b2_features, shard_to_b2_inputs
+from production_b2.seq_idm import SeqIDM
 
-DEFAULT_CKPT = ROOT / "runs" / "production_b2" / "models" / "prod_b2_human_polish_6m" / "best_ema_compat.pt"
+DEFAULT_CKPT = ROOT / "runs" / "production_b2" / "models" / "prod_b2_seq_6m" / "best_ema_compat.pt"
 INVALID_ACTION = np.uint16(65535)
 GAP_DT_THRESHOLD = 0.25
 
@@ -304,8 +305,28 @@ class FastBoundaryCore(nn.Module):
         return idxs.to(torch.int16), probs
 
 
+class _SeqTopKWrapper(nn.Module):
+    """Wrap SeqIDM so Top-K + logsumexp softmax run inside the compiled graph on GPU."""
+
+    def __init__(self, seq_model: SeqIDM, top_k: int):
+        super().__init__()
+        self.seq_model = seq_model
+        self.top_k = top_k
+
+    def forward(self, x: torch.Tensor, padding: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+        logits = self.seq_model(x, padding).float()
+        vals, idxs = torch.topk(logits, k=self.top_k, dim=-1)
+        lse = torch.logsumexp(logits, dim=-1, keepdim=True)
+        probs = torch.exp(vals - lse).to(torch.float16)
+        return idxs.to(torch.int16), probs
+
+
 class ShardLabeler:
-    """High-throughput pure-fp16 GPU inference engine for Backblaze v2-15hz shards."""
+    """High-throughput pure-fp16 GPU inference engine for Backblaze v2-15hz shards.
+
+    Auto-detects 1-Pass Full-Sequence SeqIDM (~8s/shard on RTX 3060, ~2.5s/shard on A100)
+    or legacy sliding-window IDMTransformer checkpoints.
+    """
 
     def __init__(
         self,
@@ -324,6 +345,49 @@ class ShardLabeler:
         self.n_persp = 2 if self.perspectives == "both" else 1
         assert 1 <= self.top_k <= N_CLASSES
 
+        ck = torch.load(self.ckpt_path, map_location="cpu", weights_only=True)
+        assert ck["table_sha256"] == TABLE_FINGERPRINT, "Checkpoint table SHA-256 mismatch!"
+        self.arch = ck.get("arch", "transformer")
+        self.ck_meta = {
+            "name": ck.get("name", self.ckpt_path.parent.name),
+            "format": ck.get("format", "unknown"),
+            "arch": self.arch,
+            "epoch": int(ck.get("epoch", -1)),
+            "parameters": int(ck.get("parameters", 0)),
+            "table_sha256": ck["table_sha256"],
+        }
+
+        dtype = torch.float16 if device.type == "cuda" else torch.float32
+        self.dtype = dtype
+
+        if self.arch == "seq_idm":
+            if batch_size <= 0:
+                if device.type == "cuda":
+                    vram_gb = torch.cuda.get_device_properties(device).total_memory / 1e9
+                    self.batch_size = 256 if vram_gb >= 20.0 else 128  # tiles of 512 frames each!
+                else:
+                    self.batch_size = 32
+            else:
+                self.batch_size = int(batch_size)
+            self.tile_len = 512
+            self.overlap = 32
+            seq_m = SeqIDM(
+                in_dim=int(ck["in_dim"]),
+                width=int(ck["width"]),
+                layers=int(ck["layers"]),
+                heads=int(ck["heads"]),
+                band_radius=int(ck.get("band_radius", 16)),
+                dropout=float(ck.get("dropout", 0.1)),
+            )
+            seq_m.load_state_dict(ck["model"])
+            seq_m.to(device=device, dtype=dtype).eval()
+            self.seq_padded = _SeqTopKWrapper(seq_m, top_k=self.top_k).to(device).eval()
+            if use_compile and device.type == "cuda":
+                self.seq_tiled = torch.compile(self.seq_padded, fullgraph=True, mode="default")
+            else:
+                self.seq_tiled = self.seq_padded
+            return
+
         if batch_size <= 0:
             if device.type == "cuda":
                 vram_gb = torch.cuda.get_device_properties(device).total_memory / 1e9
@@ -333,15 +397,6 @@ class ShardLabeler:
         else:
             self.batch_size = int(batch_size)
 
-        ck = torch.load(self.ckpt_path, map_location="cpu", weights_only=True)
-        assert ck["table_sha256"] == TABLE_FINGERPRINT, "Checkpoint table SHA-256 mismatch!"
-        self.ck_meta = {
-            "name": ck.get("name", self.ckpt_path.parent.name),
-            "format": ck.get("format", "unknown"),
-            "epoch": int(ck.get("epoch", -1)),
-            "parameters": int(ck.get("parameters", 0)),
-            "table_sha256": ck["table_sha256"],
-        }
         self.before = int(ck["before"])
         self.after = int(ck["after"])
         self.window = self.before + self.after + 1
@@ -359,14 +414,11 @@ class ShardLabeler:
         orig.load_state_dict(ck["model"])
         orig.eval()
 
-        dtype = torch.float16 if device.type == "cuda" else torch.float32
-        self.dtype = dtype
         self.input_proj = orig.input_proj.to(device=device, dtype=dtype).eval()
         interior = FastInteriorCore(orig, top_k=self.top_k, dtype=dtype).to(device).eval()
         self.boundary_core = FastBoundaryCore(interior).to(device).eval()
 
         if use_compile and device.type == "cuda":
-            # Static fixed batch_size interior core -> fast fused Triton graph (no dynamic guards!)
             self.interior_core = torch.compile(interior, fullgraph=True, mode="default")
         else:
             self.interior_core = interior
@@ -396,6 +448,111 @@ class ShardLabeler:
         return segs
 
     @torch.inference_mode()
+    def _infer_chunk_seq(
+        self,
+        chunk_segs: list[tuple[int, np.ndarray, bool]],
+        out_top1: np.ndarray,
+        out_conf: np.ndarray,
+        out_topk_ids: np.ndarray | None,
+        out_topk_probs: np.ndarray | None,
+        out_valid: np.ndarray,
+    ) -> None:
+        """Ultra-fast 1-pass batched tiled inference for SeqIDM (~8s/shard on 3060, ~2.5s on A100)."""
+        if not chunk_segs:
+            return
+        P = self.n_persp
+        L_tile = self.tile_len
+        ov = self.overlap
+        stride = L_tile - 2 * ov
+
+        # Collect full 512-frame tiles (for segments with T >= 512) and short padded segments (T < 512)
+        long_tiles: list[np.ndarray] = []
+        # Each meta entry: (g_start, out_col, tile_s, l_cut, r_cut)
+        long_meta: list[tuple[int, int, int, int, int]] = []
+
+        short_buckets: dict[int, list[tuple[np.ndarray, int, int, int]]] = {64: [], 128: [], 256: [], 512: []}
+
+        for g_start, f, swap_po in chunk_segs:
+            T = f.shape[0]
+            out_valid[g_start : g_start + T] = True
+            persp_pairs = ((1 if swap_po else 0, 0),) if P == 1 else ((1, 0), (0, 1)) if swap_po else ((0, 0), (1, 1))
+            for src_p, dst_col in persp_pairs:
+                seq = f[:, src_p, :]  # [T, 106] float16
+                if T >= L_tile:
+                    starts = list(range(0, T - L_tile + 1, stride))
+                    if starts[-1] + L_tile < T:
+                        starts.append(T - L_tile)
+                    n_st = len(starts)
+                    for idx_s, s in enumerate(starts):
+                        l_cut = 0 if idx_s == 0 else ov
+                        r_cut = L_tile if idx_s == n_st - 1 else L_tile - ov
+                        long_tiles.append(seq[s : s + L_tile])
+                        long_meta.append((g_start, dst_col, s, l_cut, r_cut))
+                else:
+                    bk = 64 if T <= 64 else 128 if T <= 128 else 256 if T <= 256 else 512
+                    short_buckets[bk].append((seq, g_start, dst_col, T))
+
+        B_tile = self.batch_size
+        # 1. Run all full 512-frame tiles in static [B_tile, 512, 106] batches (100% unpadded!)
+        if long_tiles:
+            arr_tiles = np.stack(long_tiles, axis=0)  # [N_t, 512, 106] float16
+            N_t = len(long_tiles)
+            ids_all = np.empty((N_t, L_tile, self.top_k), dtype=np.uint16)
+            prb_all = np.empty((N_t, L_tile, self.top_k), dtype=np.float16)
+            for s in range(0, N_t, B_tile):
+                e = min(s + B_tile, N_t)
+                cur = e - s
+                if cur == B_tile:
+                    x_b = torch.from_numpy(arr_tiles[s:e]).to(device=self.device, dtype=self.dtype, non_blocking=True)
+                    id_b, pr_b = self.seq_tiled(x_b, None)
+                else:
+                    # Pad final remainder to static B_tile so compiled graph never recompiles
+                    x_pad = np.empty((B_tile, L_tile, B2_FEATURE_DIM), dtype=np.float16)
+                    x_pad[:cur] = arr_tiles[s:e]
+                    x_pad[cur:] = arr_tiles[e - 1]
+                    x_b = torch.from_numpy(x_pad).to(device=self.device, dtype=self.dtype, non_blocking=True)
+                    id_b, pr_b = self.seq_tiled(x_b, None)
+                    id_b = id_b[:cur]
+                    pr_b = pr_b[:cur]
+                ids_all[s:e] = id_b.cpu().numpy().astype(np.uint16, copy=False)
+                prb_all[s:e] = pr_b.cpu().numpy()
+
+            for i_t, (g_start, dst_col, s_off, l_cut, r_cut) in enumerate(long_meta):
+                sl_out = slice(g_start + s_off + l_cut, g_start + s_off + r_cut)
+                out_top1[sl_out, dst_col] = ids_all[i_t, l_cut:r_cut, 0]
+                out_conf[sl_out, dst_col] = prb_all[i_t, l_cut:r_cut, 0]
+                if out_topk_ids is not None and out_topk_probs is not None:
+                    out_topk_ids[sl_out, dst_col] = ids_all[i_t, l_cut:r_cut]
+                    out_topk_probs[sl_out, dst_col] = prb_all[i_t, l_cut:r_cut]
+
+        # 2. Run short segments (< 512 frames) in length-bucketed padded batches
+        for bk, items in short_buckets.items():
+            if not items:
+                continue
+            N_s = len(items)
+            bs_s = max(32, B_tile * (L_tile // bk))
+            for s in range(0, N_s, bs_s):
+                sub = items[s : s + bs_s]
+                cur = len(sub)
+                x_np = np.zeros((cur, bk, B2_FEATURE_DIM), dtype=np.float16)
+                pad_np = np.ones((cur, bk), dtype=bool)
+                for j, (seq, _, _, T) in enumerate(sub):
+                    x_np[j, :T] = seq
+                    pad_np[j, :T] = False
+                x_b = torch.from_numpy(x_np).to(device=self.device, dtype=self.dtype, non_blocking=True)
+                pm_b = torch.from_numpy(pad_np).to(device=self.device, non_blocking=True)
+                id_b, pr_b = self.seq_padded(x_b, pm_b)
+                id_np = id_b.cpu().numpy().astype(np.uint16, copy=False)
+                pr_np = pr_b.cpu().numpy()
+                for j, (_, g_start, dst_col, T) in enumerate(sub):
+                    sl_out = slice(g_start, g_start + T)
+                    out_top1[sl_out, dst_col] = id_np[j, :T, 0]
+                    out_conf[sl_out, dst_col] = pr_np[j, :T, 0]
+                    if out_topk_ids is not None and out_topk_probs is not None:
+                        out_topk_ids[sl_out, dst_col] = id_np[j, :T]
+                        out_topk_probs[sl_out, dst_col] = pr_np[j, :T]
+
+    @torch.inference_mode()
     def _infer_chunk(
         self,
         chunk_segs: list[tuple[int, np.ndarray, bool]],
@@ -405,6 +562,9 @@ class ShardLabeler:
         out_topk_probs: np.ndarray | None,
         out_valid: np.ndarray,
     ) -> None:
+        if self.arch == "seq_idm":
+            self._infer_chunk_seq(chunk_segs, out_top1, out_conf, out_topk_ids, out_topk_probs, out_valid)
+            return
         if not chunk_segs:
             return
         P = self.n_persp

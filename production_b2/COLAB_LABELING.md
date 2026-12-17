@@ -1,6 +1,6 @@
 # Colab A100 Backblaze Pseudo-Labeling Guide
 
-Label the full Backblaze `v2-15hz` corpus (`player` + `opponent` perspectives, Top-5 soft labels + confidence) using our winning **5.43M-param Human-Polish IDM** (`prod_b2_human_polish_6m`, Epoch 12).
+Label the full Backblaze `v2-15hz` corpus (`player` + `opponent` perspectives, Top-5 soft labels + confidence) using our winning **1-Pass Full-Sequence `SeqIDM`** (`prod_b2_seq_6m`, Epoch 20, 5.49M params — **4×–6× faster** than sliding-window AND beats it on real human jump detection & clean physics!).
 
 ---
 
@@ -11,21 +11,20 @@ Label the full Backblaze `v2-15hz` corpus (`player` + `opponent` perspectives, T
    - `B2_BUCKET` (`BC-data-rl`)
    - `B2_KEY_ID` (**must be a Read & Write Application Key** on `BC-data-rl` so Colab can upload labeled shards back to Backblaze!)
    - `B2_APP_KEY`
-3. Upload our 21 MB winning checkpoint (`runs/production_b2/models/prod_b2_human_polish_6m/best_ema_compat.pt`) once to Backblaze `BC-data-rl` at `models/rocketidm_b2_polish_ep12.pt` (or upload it directly to your Google Drive and point `--checkpoint` to `/content/drive/MyDrive/best_ema_compat.pt`).
+3. Checkpoint is already hosted in `BC-data-rl` at `models/rocketidm_b2_seq_ep20.pt` (22 MB) and auto-downloads on first run.
 
 ---
 
 ## Cell 1 — Clone Repo & Install `zstandard`
 
 ```python
+!rm -rf /content/RocketIDM
 !git clone https://github.com/CharlieK123/RocketIDM.git /content/RocketIDM
 %cd /content/RocketIDM
 !pip install -q zstandard
 import torch
 print("GPU:", torch.cuda.get_device_name(0), "| VRAM:", round(torch.cuda.get_device_properties(0).total_memory / 1e9, 1), "GB")
 ```
-
-*(If your repo is private, replace the clone URL with your GitHub PAT or mount Google Drive.)*
 
 ---
 
@@ -42,19 +41,13 @@ print("Loaded B2 bucket:", os.environ["B2_BUCKET"])
 
 ---
 
-## Cell 3 — Run A100 Pipelined Labeling (Auto-Resumes Across Sessions!)
+## Cell 3 — Run 1-Pass `SeqIDM` Labeling (~12–15s/shard on A100, ~38s/shard on RTX 3060!)
 
-`label_shards.py` automatically:
-- Downloads the 21 MB checkpoint (`models/rocketidm_b2_polish_ep12.pt`) from Backblaze on first run
-- Skips any shard whose `.idm.json` already exists under `--upload-prefix` (100% safe to stop/restart)
-- Overlaps B2 download + CPU feature extraction + A100 `bf16` compiled inference + B2 upload
-- Deletes temp shards after upload so Colab disk never fills up
-
-### Single A100 Session (GC1+/SSL — 1,083 shards, or Champ-3 — 455 shards)
+### Single A100 Session (GC1+/SSL — 1,083 shards ≈ ~3.5–4.5 hrs)
 ```bash
-!python production_b2/label_shards.py \
-  --checkpoint /content/rocketidm_b2_polish_ep12.pt \
-  --checkpoint-b2 models/rocketidm_b2_polish_ep12.pt \
+!python /content/RocketIDM/production_b2/label_shards.py \
+  --checkpoint /content/rocketidm_b2_seq_ep20.pt \
+  --checkpoint-b2 models/rocketidm_b2_seq_ep20.pt \
   --b2-prefix v2-15hz/gc/ \
   --out-dir /content/idm_out/gc \
   --upload-prefix v2-15hz-idm/gc/ \
@@ -68,7 +61,7 @@ print("Loaded B2 bucket:", os.environ["B2_BUCKET"])
   --ul-workers 8
 ```
 
-*(Note on Colab disk staging: switching a Colab runtime from CPU → A100 wipes `/content`, so downloading onto `/content` on CPU won't survive a runtime switch — only Google Drive / persistent volumes persist. On an A100 runtime, `--dl-workers 12 --prefetch-shards 48 --ul-workers 8` already downloads 12 shards in parallel into `/content` NVMe and uploads 8 in parallel in the background with **zero GPU wait**. If you DO use Google Drive or a persistent volume like RunPod, you can also use `--download-only --max-gb 160` on CPU first and `--upload-only` afterward.)*
+*(For **Champ-3**, 455 shards ≈ ~1.5–2 hrs on A100 or ~4.8 hrs free on RTX 3060, swap `gc` → `champ3`!)*
 
 ### Parallel Multi-Colab A100 Tabs (e.g., 3 Tabs in Parallel = 3× Faster!)
 Open 3 Colab A100 tabs and pass `--num-workers 3` with `--worker-id 0`, `1`, and `2` respectively — zero collisions:

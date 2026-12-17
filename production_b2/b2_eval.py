@@ -36,6 +36,7 @@ from diagnostics.gpu_features import _rotation_frame
 from diagnostics.gpu_models import IDMTransformer
 from idm import action_equivalence_masks, collection
 from production_b2.b2_features import B2_FEATURE_DIM, NOMINAL_DT, extract_b2_features, shard_to_b2_inputs
+from production_b2.seq_idm import SeqIDM
 from simulation import RocketSimEngine, reset
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -53,23 +54,48 @@ class B2ModelWrapper:
         ck = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         assert ck["table_sha256"] == FINGERPRINT
         self.ck = ck
-        self.before = int(ck["before"])
-        self.after = int(ck["after"])
-        self.model = IDMTransformer(
-            in_dim=int(ck["in_dim"]),
-            before=self.before,
-            after=self.after,
-            width=int(ck["width"]),
-            layers=int(ck["layers"]),
-            heads=int(ck["heads"]),
-            dropout=float(ck.get("dropout", 0.1)),
-        )
+        self.arch = ck.get("arch", "transformer")
+        if self.arch == "seq_idm":
+            self.before = 0
+            self.after = 0
+            self.model = SeqIDM(
+                in_dim=int(ck["in_dim"]),
+                width=int(ck["width"]),
+                layers=int(ck["layers"]),
+                heads=int(ck["heads"]),
+                band_radius=int(ck.get("band_radius", 16)),
+                dropout=float(ck.get("dropout", 0.1)),
+            )
+        else:
+            self.before = int(ck["before"])
+            self.after = int(ck["after"])
+            self.model = IDMTransformer(
+                in_dim=int(ck["in_dim"]),
+                before=self.before,
+                after=self.after,
+                width=int(ck["width"]),
+                layers=int(ck["layers"]),
+                heads=int(ck["heads"]),
+                dropout=float(ck.get("dropout", 0.1)),
+            )
         self.model.load_state_dict(ck["model"])
         self.model.to(device).eval()
         self.parameters = sum(p.numel() for p in self.model.parameters())
 
     @torch.inference_mode()
     def predict_feature_list(self, feat_list: list[np.ndarray], batch_size: int = 2048) -> list[np.ndarray]:
+        if self.arch == "seq_idm":
+            outs = []
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=self.device.type == "cuda"):
+                for f in feat_list:
+                    T = f.shape[0]
+                    ep_out = np.empty((T, 2, N_CLASSES), dtype=np.float32)
+                    for p in (0, 1):
+                        seq_t = torch.from_numpy(np.ascontiguousarray(f[:, p, :])).to(self.device)
+                        lg = self.model.predict_sequence(seq_t, tile_len=512, overlap=32, batch_tiles=64)
+                        ep_out[:, p, :] = lg.float().cpu().numpy()
+                    outs.append(ep_out)
+            return outs
         offsets = np.arange(-self.before, self.after + 1, dtype=np.int32)
         W = len(offsets)
         D = feat_list[0].shape[-1]

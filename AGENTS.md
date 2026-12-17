@@ -71,6 +71,25 @@ Built the full Backblaze-native 106-dim feature pipeline (`production_b2/b2_feat
     - **1-Step 279-Bin RocketSim Physics Match (315 oracle-valid transitions):** Tight **59.0% / 73.7% / 76.2%** (Air: 60.6% / 78.7% / 79.5%), Loose **70.2% / 78.4% / 80.6%** (median pos **1.68 / 1.26 / 1.11 uu** vs Oracle **0.90 uu**, Coast **3.00 uu**).
   - **Phase-aligned holdouts (`val_native` / `val_human_style`):** Boost (fuel) **99.93% / 99.92%**, Ground Steer dir **98.2% / 96.9%**, Ground Throttle dir **95.9% / 96.9%**, Ground Handbrake **98.0% acc (88.8% / 95.0% F1)**, Air P/Y/R direction **77–81%**.
 
+### 7. Completed 1-Pass Full-Sequence `SeqIDM` & Backblaze Corpus Labeling (`production_b2/seq_idm.py`, `label_shards.py`)
+Replaced the slow 21×-redundant sliding-window architecture with a **1-Pass Full-Sequence Bidirectional RoPE Banded (`±16`) Conv+Transformer** (`SeqIDM`, **5,494,507 params**, `k=3` + `k=5` multi-scale conv stem, 6 RoPE banded layers, trained from scratch 36 ep in 21.7 min on all **4,284,890** phase-aligned labels with Two-Rule Equivalence Loss, EMA `0.998`).
+
+- **Final Production Ship Checkpoint:** `runs/production_b2/models/prod_b2_seq_6m/best_ema_compat.pt` (ep 20, 5.49M params; also uploaded to Backblaze `BC-data-rl` at `models/rocketidm_b2_seq_ep20.pt`, 22.01 MB; reports in `diagnostics/results/{production_b2_seq_eval,real_human_b2_eval_seq}.json`):
+  - **Clean 15 Hz `b2_f16` (1,448 counterfactuals, 180 rollouts):** **95.86%** 1-step physics match (ground **98.50%**, airborne **86.17%** — all-time record!), **95.85%** single-fit exact (N=313, all-time record!), 5-step p90 **0.56 uu**, 10-step p90 **1.95 uu**.
+  - **Real Champ-3 Human Backblaze Replays (`shard_00000` + `shard_00001`, 50 games, 234,607 live frames):**
+    - **Boost vs `boost_active`:** **96.92% Acc / 94.26% F1** (**99.89% precision**, 89.24% recall; Top-3/5: 97.05% / 97.15%).
+    - **Jump/Dodge vs odd/even counters (5,958 onsets):** **90.55% exact-frame recall** (up from 70.59% / 24.09%!), **86.08% ±1-frame F1** (78.1% P / 95.9% R), **95.79% / 98.41% / 99.31%** ±1-frame Top-1/3/5 recall.
+    - **Phase-aligned holdouts (`val_native` / `val_human_style`):** Compat1 **79.60% / 76.75%**, Exact1 **36.15% / 56.27%**, Boost **99.94% / 99.93%** (empty-tank bias **33.7%**), Ground Steer dir **98.1% / 97.2%**, Ground Throttle dir **96.5% / 97.0%**, Ground Handbrake **97.6% acc (86.1% / 94.2% F1)**, Jump F1 **85.3% / 82.6%**, Air P/Y/R dir **77–81%**.
+- **Optimized Colab A100 Labeling Pipeline (`production_b2/label_shards.py`, `COLAB_LABELING.md`):**
+  - Pure-`fp16` `SeqIDM` (`99.805%` FP32 exact match), fullgraph `torch.compile` (`0` graph breaks), compiled tight 64-frame short-segment buckets, Linux `ProcessPoolExecutor` GIL-free CPU features, 6-thread parallel B2 download prefetch (`q=45–48`), 4-thread background zstd compression & B2 upload, 8h B2 auth refresh.
+  - **Live Colab A100 throughput:** **`9.5–9.7s/shard`** (`gpu=4.1s`, `cpu_wait=3.9s`, ~540k player-decisions/sec; `boost=0.969` across real GC1+/SSL shards; RTX 3060 desktop runs `37.8s/shard`).
+  - **Overnight Colab A100 Run (in progress as of shutdown):** Labeling ALL **1,083 `v2-15hz/gc/`** shards → `v2-15hz-idm/gc/` (~2h 47m) chained with `&&` into ALL **455 `v2-15hz/champ3/`** shards → `v2-15hz-idm/champ3/` (~1h 12m), followed by queued `runtime.unassign()`.
+  - **Output format (1:1 row-aligned with `shard_NNNNN.zst`, both players `col 0=player, col 1=opponent`):** `shard_NNNNN.idm.npz.zst` (~78 MB: `top1 uint16[N,2]`, `conf float16[N,2]`, `topk_ids uint16[N,2,5]`, `topk_probs float16[N,2,5]`, `valid bool[N]`, invalid sentinel `65535`) + `shard_NNNNN.idm.json`.
+- **Next Steps for Tomorrow's Agent:**
+  1. Check Backblaze `BC-data-rl` (`v2-15hz-idm/gc/` expects 1,083 shards; `v2-15hz-idm/champ3/` expects 455 shards; credentials in git-ignored `.local/b2.env` with Read & Write key `colab-rw`). If Colab disconnected early, simply re-run the exact Cell 3 command in `production_b2/COLAB_LABELING.md` to finish any remaining shards.
+  2. Audit `.idm.json` sidecars across both prefixes (verify zero missing/corrupted shards, consistent `boost_active_agreement ~ 0.97`).
+  3. Help integrate `v2-15hz-idm/` into `Rocket_BC` `loader.py` (recommended: Top-5 soft cross-entropy over `topk_ids`/`topk_probs` on `valid == True`, plus fix `loader.py` odd/even `round(x) % 2 == 1` decoding for `jump/dodge/double_jump_active` and `[-1, -1, +1]` `ang_vel` sign).
+
 ---
 
 ## Summary of Verified Findings

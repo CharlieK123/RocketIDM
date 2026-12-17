@@ -58,7 +58,18 @@ Unified 15 Hz dataset (`runs/gpu_3060`): **648,500** training labels (1,344 eps:
 | **Arm 5** (B2-Robust CE, `native_v2_replay`) | **Backblaze `b2_f16`** | **94.78%** | **92.90%** | **3.86 uu (98.3%)** | **35.06% / 81.40%** | 63.10% |
 
 - **Airborne mystery solved**: On Arm 1's 395 airborne/other counterfactuals, **35.2% (139/395)** were same-physics aliases (inert mid-air `steer`/`handbrake`/flip-locked axes), so true airborne physics match is **87.6–88.1%** (not 44%).
-- **Next stage (Production Backblaze IDM)**: Combine Arm 5 (`native_v2_replay` + `b2_carball_f16`) + Arm 2 (Two-Rule Equivalence Loss) + **async ~12 Hz car `RBState` replication & `env.dt` jitter simulation** + **4 row-synchronized B2 actor flags** (`boost_active`, odd/even `jump/dodge/double_jump`) + **contact-aware substitutions**, scaled to ~3M labels and a ~6M-param Conv+Transformer.
+
+### 6. Completed Production Backblaze `v2-15hz` IDM & Human-Polish Run (`production_b2/`)
+Built the full Backblaze-native 106-dim feature pipeline (`production_b2/b2_features.py`: `native_v2_replay` + `[-1, -1, +1]` `ang_vel` fix + async `dt_car` normalization + 20-dim row-exact B2 actor flags), trained a **5,432,043-param** `IDMTransformer` (`width=256, layers=6, heads=8, ±10 ctx`, Two-Rule Equivalence Loss, EMA `0.999`) on **3,003,334** B2-replicated labels (24 ep), then warm-start fine-tuned (`prod_b2_human_polish_6m`, 12 ep) on **4,284,890** phase-aligned labels (6,000 phase-patched base eps + 1,600 fresh human-style analog/aerial eps with live ~29 Hz boost & exact `t+1`-peaking actor timing matching `shard_00000`).
+
+- **Additional verified B2 schema facts (`shard_00000`):** `boost_amount` stays live on the ~29 Hz stream (changing on **28.2%** of frozen `RBState` rows), `boost_active` peaks at row **`t+1` (96.2%)** when boost burns across `[t → t+1]`, and `jump_active` rising edge peaks at lag `0 / -1` (`lag +1 == 0.0%`).
+- **Winning ship checkpoint:** `runs/production_b2/models/prod_b2_human_polish_6m/best_ema_compat.pt` (ep 12, 5.43M params; reports in `diagnostics/results/{production_b2_eval,production_b2_polish_eval,real_human_b2_eval,real_human_b2_eval_polish_final}.json`):
+  - **Clean 15 Hz `b2_f16` (1,448 counterfactuals, 180 rollouts):** **95.65%** 1-step physics match (ground **98.50%**, airborne **85.21%**), **94.57%** single-fit exact (N=313), 5-step p90 **0.55 uu**, **10-step p90 1.94 uu** (vs Arm 5's 3.86 uu).
+  - **Real Champ-3 Human Backblaze Replays (`shard_00000` + `shard_00001`, 50 games, 234,607 live frames, zero human training data):**
+    - **Boost vs `boost_active`:** **97.01% Acc / 94.42% F1** (**99.90% precision**, 89.52% recall; Top-3/5: 97.29% / 97.45%).
+    - **Jump/Dodge vs odd/even counters (5,958 onsets):** **70.59% exact-frame recall** (up from 24.09%), **81.94% ±1-frame F1**, **87.65% / 93.12% / 95.22%** ±1-frame Top-1/3/5 recall.
+    - **1-Step 279-Bin RocketSim Physics Match (315 oracle-valid transitions):** Tight **59.0% / 73.7% / 76.2%** (Air: 60.6% / 78.7% / 79.5%), Loose **70.2% / 78.4% / 80.6%** (median pos **1.68 / 1.26 / 1.11 uu** vs Oracle **0.90 uu**, Coast **3.00 uu**).
+  - **Phase-aligned holdouts (`val_native` / `val_human_style`):** Boost (fuel) **99.93% / 99.92%**, Ground Steer dir **98.2% / 96.9%**, Ground Throttle dir **95.9% / 96.9%**, Ground Handbrake **98.0% acc (88.8% / 95.0% F1)**, Air P/Y/R direction **77–81%**.
 
 ---
 

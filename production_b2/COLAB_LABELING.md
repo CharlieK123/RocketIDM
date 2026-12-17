@@ -50,20 +50,25 @@ print("Loaded B2 bucket:", os.environ["B2_BUCKET"])
 - Overlaps B2 download + CPU feature extraction + A100 `bf16` compiled inference + B2 upload
 - Deletes temp shards after upload so Colab disk never fills up
 
-### Single A100 Session (Champ-3 — 1,366 shards)
+### Single A100 Session (GC1+/SSL — 1,083 shards, or Champ-3 — 455 shards)
 ```bash
 !python production_b2/label_shards.py \
   --checkpoint /content/rocketidm_b2_polish_ep12.pt \
   --checkpoint-b2 models/rocketidm_b2_polish_ep12.pt \
-  --b2-prefix v2-15hz/champ3/ \
-  --out-dir /content/idm_out/champ3 \
-  --upload-prefix v2-15hz-idm/champ3/ \
+  --b2-prefix v2-15hz/gc/ \
+  --out-dir /content/idm_out/gc \
+  --upload-prefix v2-15hz-idm/gc/ \
   --delete-local-after-upload \
   --perspectives both \
   --top-k 5 \
   --compile \
-  --cpu-workers 10
+  --cpu-workers 10 \
+  --dl-workers 12 \
+  --prefetch-shards 48 \
+  --ul-workers 8
 ```
+
+*(Note on Colab disk staging: switching a Colab runtime from CPU → A100 wipes `/content`, so downloading onto `/content` on CPU won't survive a runtime switch — only Google Drive / persistent volumes persist. On an A100 runtime, `--dl-workers 12 --prefetch-shards 48 --ul-workers 8` already downloads 12 shards in parallel into `/content` NVMe and uploads 8 in parallel in the background with **zero GPU wait**. If you DO use Google Drive or a persistent volume like RunPod, you can also use `--download-only --max-gb 160` on CPU first and `--upload-only` afterward.)*
 
 ### Parallel Multi-Colab A100 Tabs (e.g., 3 Tabs in Parallel = 3× Faster!)
 Open 3 Colab A100 tabs and pass `--num-workers 3` with `--worker-id 0`, `1`, and `2` respectively — zero collisions:

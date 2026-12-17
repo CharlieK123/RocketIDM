@@ -364,7 +364,7 @@ class ShardLabeler:
             if batch_size <= 0:
                 if device.type == "cuda":
                     vram_gb = torch.cuda.get_device_properties(device).total_memory / 1e9
-                    self.batch_size = 256 if vram_gb >= 20.0 else 128  # tiles of 512 frames each!
+                    self.batch_size = 256 if vram_gb >= 35.0 else 128  # tiles of 512 frames each!
                 else:
                     self.batch_size = 32
             else:

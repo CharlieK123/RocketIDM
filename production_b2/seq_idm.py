@@ -150,25 +150,31 @@ class SeqIDM(nn.Module):
             nn.Linear(width * 2, N_CLASSES),
         )
 
-        # Cached RoPE & banded attention masks keyed by (L, device, dtype)
-        self._rope_cache: dict[tuple[int, torch.device, torch.dtype], tuple[torch.Tensor, torch.Tensor]] = {}
-        self._band_cache: dict[tuple[int, torch.device, torch.dtype], torch.Tensor] = {}
+        # Pre-computed non-persistent buffers up to max_len=512 (fullgraph torch.compile safe,
+        # zero state_dict keys so existing checkpoints load cleanly!)
+        max_len = 512
+        cos, sin = _build_rope_cache(max_len, self.d_head, torch.device("cpu"), torch.float32)
+        idx = torch.arange(max_len)
+        allowed = (idx[:, None] - idx[None, :]).abs() <= self.band_radius
+        band = torch.zeros((1, 1, max_len, max_len), dtype=torch.float32)
+        band.masked_fill_(~allowed[None, None, :, :], float("-inf"))
+        self.register_buffer("_rope_cos", cos, persistent=False)
+        self.register_buffer("_rope_sin", sin, persistent=False)
+        self.register_buffer("_band_bias", band, persistent=False)
 
     def _get_rope(self, L: int, device: torch.device, dtype: torch.dtype):
-        key = (L, device, dtype)
-        if key not in self._rope_cache:
-            self._rope_cache[key] = _build_rope_cache(L, self.d_head, device, dtype)
-        return self._rope_cache[key]
+        if L <= self._rope_cos.shape[2]:
+            return self._rope_cos[:, :, :L].to(dtype=dtype), self._rope_sin[:, :, :L].to(dtype=dtype)
+        return _build_rope_cache(L, self.d_head, device, dtype)
 
     def _get_band_bias(self, L: int, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
-        key = (L, device, dtype)
-        if key not in self._band_cache:
-            idx = torch.arange(L, device=device)
-            allowed = (idx[:, None] - idx[None, :]).abs() <= self.band_radius
-            bias = torch.zeros((1, 1, L, L), device=device, dtype=dtype)
-            bias.masked_fill_(~allowed[None, None, :, :], float("-inf"))
-            self._band_cache[key] = bias
-        return self._band_cache[key]
+        if L <= self._band_bias.shape[2]:
+            return self._band_bias[:, :, :L, :L].to(dtype=dtype)
+        idx = torch.arange(L, device=device)
+        allowed = (idx[:, None] - idx[None, :]).abs() <= self.band_radius
+        bias = torch.zeros((1, 1, L, L), device=device, dtype=dtype)
+        bias.masked_fill_(~allowed[None, None, :, :], float("-inf"))
+        return bias
 
     def forward(self, x: torch.Tensor, padding: torch.Tensor | None = None) -> torch.Tensor:
         """Forward pass over full sequences or tiles.

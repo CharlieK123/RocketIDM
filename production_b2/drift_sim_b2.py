@@ -393,9 +393,10 @@ def run_split_drift(
     anchors_target: int,
     oracle_target: int,
     seed: int,
+    idm_root: str = "v2-15hz-idm",
 ) -> dict:
     src_pref = f"v2-15hz/{split}/"
-    idm_pref = f"v2-15hz-idm/{split}/"
+    idm_pref = f"{idm_root.rstrip('/')}/{split}/"
     max_H = max(horizons)
     rng = np.random.default_rng(seed)
 
@@ -629,6 +630,7 @@ def print_drift_report(report: dict) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--splits", nargs="+", default=["gc", "champ3"])
+    ap.add_argument("--idm-root", type=str, default="v2-15hz-idm")
     ap.add_argument("--gc-shards", nargs="+", default=["shard_00000", "shard_00541"])
     ap.add_argument("--champ3-shards", nargs="+", default=["shard_00000", "shard_00227"])
     ap.add_argument("--anchors-per-split", type=int, default=240)
@@ -663,6 +665,7 @@ def main() -> None:
             anchors_target=args.anchors_per_split,
             oracle_target=args.oracle_anchors,
             seed=args.seed + idx * 100,
+            idm_root=args.idm_root,
         )
 
     report = {

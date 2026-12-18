@@ -275,9 +275,10 @@ def run_split_tests(
     max_kickoffs: int,
     max_goals: int,
     seed: int,
+    idm_root: str = "v2-15hz-idm",
 ) -> dict:
     src_pref = f"v2-15hz/{split}/"
-    idm_pref = f"v2-15hz-idm/{split}/"
+    idm_pref = f"{idm_root.rstrip('/')}/{split}/"
     rng = np.random.default_rng(seed)
 
     ko_solo = {"idm_top1": [], "idm_top5_sample": [], "coast": []}
@@ -523,6 +524,7 @@ def print_report(rep: dict) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--splits", nargs="+", default=["gc", "champ3"])
+    ap.add_argument("--idm-root", type=str, default="v2-15hz-idm")
     ap.add_argument("--gc-shards", nargs="+", default=["shard_00000", "shard_00541"])
     ap.add_argument("--champ3-shards", nargs="+", default=["shard_00000", "shard_00227"])
     ap.add_argument("--max-kickoffs", type=int, default=120)
@@ -545,6 +547,7 @@ def main() -> None:
         splits_out[sp] = run_split_tests(
             b2, ar, cars, sp, shard_map.get(sp, ["shard_00000"]),
             max_kickoffs=args.max_kickoffs, max_goals=args.max_goals, seed=args.seed + idx * 100,
+            idm_root=args.idm_root,
         )
 
     rep = {"elapsed_seconds": round(time.perf_counter() - t0, 1), "splits": splits_out}

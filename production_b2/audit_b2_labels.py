@@ -44,6 +44,8 @@ if str(ROOT) not in sys.path:
 
 from actions import N_CLASSES, read_table, table_fingerprint
 from diagnostics.b2_audit import b2_post
+from diagnostics.gpu_features import _rotation_frame
+from production_b2.b2_features import B2_FWD_SIGN, B2_UP_SIGN
 from production_b2.label_shards import B2Client, GAP_DT_THRESHOLD, INVALID_ACTION
 
 _, TABLE = read_table(ROOT / "actions_279.csv")
@@ -493,6 +495,12 @@ def audit_split_layer_b(
         for _, _, lbl in conf_edges
     }
 
+    # Dodge direction physical sign gate (front/back/right/left flips vs actual body-frame dv)
+    dodge_acc = {
+        k: {"n": 0, "ok": 0, "mean_sum": 0.0}
+        for k in ("p0_fwd", "p0_bck", "p0_rgt", "p0_lft", "p1_fwd", "p1_bck", "p1_rgt", "p1_lft")
+    }
+
     per_shard_checks: list[dict] = []
 
     with tempfile.TemporaryDirectory(prefix=f"audit_{split}_") as tmpdir:
@@ -700,6 +708,48 @@ def audit_split_layer_b(
                     # 6. Ground vs Airborne control marginals (exact car block offsets: +2=pos_z, +17=up_z)
                     pos_z = arr[:, col_off + 2].astype(np.float32)
                     up_z = arr[:, col_off + 17].astype(np.float32)
+
+                    # 6b. Dodge-direction physical sign gate (guards against pitch/roll reflection bugs!)
+                    # Vectorized on dodge rising edges where t..t+2 are valid & inside same replay
+                    da_rise = np.zeros(N, dtype=bool)
+                    da_rise[:-2] = (~d_act[:-2]) & d_act[1:-1] & live[:-2] & valid[1:-1] & (~replay_starts[1:-1]) & (~replay_starts[2:])
+                    idx_dr = np.flatnonzero(da_rise)
+                    if len(idx_dr) > 0:
+                        # Subsample up to 4000 dodge onsets per shard/perspective for fast exact check
+                        if len(idx_dr) > 4000:
+                            idx_dr = idx_dr[:: max(1, len(idx_dr) // 4000)]
+                        f_dr = arr[idx_dr, col_off + 9 : col_off + 12].astype(np.float32) * B2_FWD_SIGN
+                        u_dr = arr[idx_dr, col_off + 15 : col_off + 18].astype(np.float32) * B2_UP_SIGN
+                        R_dr = _rotation_frame(f_dr, u_dr)  # [M, 3, 3]
+                        v0_dr = arr[idx_dr, col_off + 3 : col_off + 6].astype(np.float32) / 10.0
+                        v2_dr = arr[idx_dr + 2, col_off + 3 : col_off + 6].astype(np.float32) / 10.0
+                        dv_dr = v2_dr - v0_dr
+                        dv_f = np.sum(dv_dr * R_dr[:, 0], axis=-1)
+                        dv_r = np.sum(dv_dr * R_dr[:, 1], axis=-1)
+                        # Pick predicted jump bin within [t, t-1, t+1]
+                        pref = "p0" if p == 0 else "p1"
+                        for j_i, t_i in enumerate(idx_dr):
+                            bc = None
+                            for k_o in (0, -1, 1):
+                                tk = t_i + k_o
+                                if 0 <= tk < N and valid[tk] and pr_jump1[tk]:
+                                    bc = pr_ctrl[tk]
+                                    break
+                            if bc is None:
+                                continue
+                            df_v, dr_v = float(dv_f[j_i]), float(dv_r[j_i])
+                            if df_v > 280.0 and abs(dr_v) < 160.0:
+                                d = dodge_acc[f"{pref}_fwd"]
+                                d["n"] += 1; d["ok"] += int(bc[2] < -0.1); d["mean_sum"] += float(bc[2])
+                            elif df_v < -280.0 and abs(dr_v) < 160.0:
+                                d = dodge_acc[f"{pref}_bck"]
+                                d["n"] += 1; d["ok"] += int(bc[2] > 0.1); d["mean_sum"] += float(bc[2])
+                            elif dr_v > 280.0 and abs(df_v) < 160.0:
+                                d = dodge_acc[f"{pref}_rgt"]
+                                d["n"] += 1; d["ok"] += int(bc[4] > 0.1); d["mean_sum"] += float(bc[4])
+                            elif dr_v < -280.0 and abs(df_v) < 160.0:
+                                d = dodge_acc[f"{pref}_lft"]
+                                d["n"] += 1; d["ok"] += int(bc[4] < -0.1); d["mean_sum"] += float(bc[4])
                     gnd_m = live & (pos_z < 40.0) & (up_z > 0.80)
                     air_m = live & (pos_z > 120.0)
                     for r_name, rm in (("ground", gnd_m), ("air", air_m)):
@@ -941,6 +991,15 @@ def audit_split_layer_b(
         for lbl_b, v in cal_acc.items()
     }
 
+    dodge_summary = {
+        k: {
+            "n": int(v["n"]),
+            "right_sign_rate": round(v["ok"] / max(v["n"], 1), 4),
+            "mean_ctrl": round(v["mean_sum"] / max(v["n"], 1), 3),
+        }
+        for k, v in dodge_acc.items()
+    }
+
     return {
         "split": split,
         "audited_shards": stems,
@@ -953,18 +1012,21 @@ def audit_split_layer_b(
         "temporal_coherence": temporal_summary,
         "tile_seam_check": tile_seam_summary,
         "confidence_calibration": calibration_summary,
+        "dodge_direction_gate": dodge_summary,
         "_bin_counts_total": tot_top1.tolist(),
     }
 
 
-def compute_verdict(layer_a: dict[str, dict], layer_b: dict[str, dict]) -> dict:
+def compute_verdict(layer_a: dict[str, dict], layer_b: dict[str, dict], allow_partial: bool = False) -> dict:
     """Compute PASS / WARN / FAIL BC-readiness scorecard."""
     fails: list[str] = []
     warns: list[str] = []
 
     for sp, rep in layer_a.items():
-        if rep["missing_zst"] or rep["missing_json"]:
+        if not allow_partial and (rep["missing_zst"] or rep["missing_json"]):
             fails.append(f"{sp}: missing files (zst={len(rep['missing_zst'])}, json={len(rep['missing_json'])})")
+        if allow_partial and rep["complete_shards"] == 0:
+            fails.append(f"{sp}: 0 complete shards found under idm prefix")
         if rep["zero_byte_zst"] or rep["zero_byte_json"] or rep["json_parse_errors"]:
             fails.append(f"{sp}: corrupted/empty files")
         if rep["schema_mismatches"] or rep["size_mismatches"]:
@@ -1010,6 +1072,21 @@ def compute_verdict(layer_a: dict[str, dict], layer_b: dict[str, dict]) -> dict:
         if ts["seam_n"] >= 50:
             if abs(ts["seam_boost_acc"] - ts["intr_boost_acc"]) > 0.02 or abs(ts["seam_flip_rate"] - ts["intr_flip_rate"]) > 0.05:
                 warns.append(f"{sp}: tile-seam discontinuity (seam={ts['seam_boost_acc']}/{ts['seam_flip_rate']} vs intr={ts['intr_boost_acc']}/{ts['intr_flip_rate']})")
+
+        # Hard Dodge-Direction Physical Sign Gate (blocks pitch/roll reflection bugs!)
+        dg = rep.get("dodge_direction_gate", {})
+        for k_dg, min_req in (
+            ("p0_fwd", 0.85), ("p1_fwd", 0.85),
+            ("p0_bck", 0.65), ("p1_bck", 0.65),
+            ("p0_rgt", 0.70), ("p1_rgt", 0.70),
+            ("p0_lft", 0.70), ("p1_lft", 0.70),
+        ):
+            dv = dg.get(k_dg)
+            if dv and dv["n"] >= 30 and dv["right_sign_rate"] < min_req:
+                fails.append(
+                    f"{sp} dodge gate FAILED {k_dg}: right_sign={dv['right_sign_rate']:.3f} < {min_req:.2f} "
+                    f"(mean_ctrl={dv['mean_ctrl']:+.2f}, n={dv['n']})"
+                )
 
     status = "FAIL" if fails else ("PASS_WITH_WARNINGS" if warns else "PASS")
     return {"status": status, "failures": fails, "warnings": warns}
@@ -1098,6 +1175,16 @@ def print_summary(result: dict) -> None:
                 f"pit={rv['pitch_nonzero']:.3f} yaw={rv['yaw_nonzero']:.3f} rol={rv['roll_nonzero']:.3f} | "
                 f"jmp={rv['jump_on']:.3f} bst={rv['boost_on']:.3f} hb={rv['handbrake_on']:.3f}"
             )
+        if b.get("dodge_direction_gate"):
+            dg = b["dodge_direction_gate"]
+            print("  Dodge-Direction Physics Gate (Player p0 / Opponent p1):")
+            for pair_lbl, k0, k1 in (("Frontflips (p<0)", "p0_fwd", "p1_fwd"), ("Backflips  (p>0)", "p0_bck", "p1_bck"),
+                                     ("Rightflips (r>0)", "p0_rgt", "p1_rgt"), ("Leftflips  (r<0)", "p0_lft", "p1_lft")):
+                v0, v1 = dg[k0], dg[k1]
+                print(
+                    f"    {pair_lbl}: p0={v0['right_sign_rate']*100:5.1f}% (mean={v0['mean_ctrl']:+.2f}, n={v0['n']:4d}) | "
+                    f"p1={v1['right_sign_rate']*100:5.1f}% (mean={v1['mean_ctrl']:+.2f}, n={v1['n']:4d})"
+                )
         print("  Confidence calibration:")
         for k, v in b["confidence_calibration"].items():
             print(f"    conf {k:9s}: share={v['share']*100:5.1f}% | top5_mass={v['mean_top5_mass']:.4f} | boost_acc={v['boost_acc']:.4f}")
@@ -1114,6 +1201,7 @@ def main() -> None:
     ap.add_argument("--deep-shards", type=int, default=6, help="Stratified shards per split for Layer B deep audit")
     ap.add_argument("--workers", type=int, default=24)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--allow-partial", action="store_true", help="Do not fail Layer A on unlabeled source shards (for small-scale test runs)")
     ap.add_argument("--out", type=Path, default=ROOT / "diagnostics" / "results" / "b2_corpus_audit.json")
     args = ap.parse_args()
 
@@ -1145,7 +1233,7 @@ def main() -> None:
     for rep in layer_b.values():
         rep.pop("_bin_counts_total", None)
 
-    verdict = compute_verdict(layer_a, layer_b)
+    verdict = compute_verdict(layer_a, layer_b, allow_partial=args.allow_partial)
     result = {
         "audit_version": "1.0",
         "elapsed_seconds": round(time.perf_counter() - t0, 1),

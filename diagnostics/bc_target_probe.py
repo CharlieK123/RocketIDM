@@ -26,7 +26,7 @@ def decompress(path):
 def compare(full, ids, probs):
     """TV distances between each categorical control marginal, including zero."""
     mass = probs.sum(-1)
-    if not np.isfinite(probs).all() or (probs < 0).any() or (mass <= 0).any() or (mass > 1.015).any():
+    if not torch.isfinite(probs).all() or (probs < 0).any() or (mass <= 0).any() or (mass > 1.015).any():
         raise ValueError("Invalid top-k probabilities")
     sparse = torch.zeros_like(full).scatter_(1, ids, probs / mass[:, None])
     delta = full - sparse

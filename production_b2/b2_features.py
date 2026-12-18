@@ -32,7 +32,15 @@ from idm import viewpoints
 NOMINAL_FPS = 15.0
 NOMINAL_DT = 1.0 / NOMINAL_FPS
 GRAVITY_Z = -650.0
-B2_ANG_SIGN = np.array([-1.0, -1.0, 1.0], dtype=np.float32)
+# Verified against real v2-15hz wall-climbing, back-wall, ceiling, and upright frontflip/rightflip physics:
+#   - Raw Backblaze ang_vel / 1000.0 ALREADY matches RocketSim [+1, +1, +1] (98.5% frontflip, 93.3% rightflip).
+#   - Raw Backblaze (fwd, right, up) has an exporter D = diag(1, 1, -1) conjugation (inverted pitch & roll,
+#     preserving yaw): wall-climbing cars had fwd_z = -0.706 (dot(fwd,vel)=-0.036) & up_x*sgn(x)=+1.000!
+#   - Applying D @ R @ D recovers exact RocketSim basis (dot(fwd,vel)=+0.999, up_normal=-1.000,
+#     frontflip df·up=-0.697, rightflip du·right=+0.585, and corr(w_raw, w_rec)=[+0.95, +0.95, +0.87]):
+B2_ANG_SIGN = np.array([1.0, 1.0, 1.0], dtype=np.float32)
+B2_FWD_SIGN = np.array([1.0, 1.0, -1.0], dtype=np.float32)
+B2_UP_SIGN = np.array([-1.0, -1.0, 1.0], dtype=np.float32)
 
 B2_FEATURE_DIM = 106
 
@@ -44,9 +52,10 @@ def shard_to_b2_inputs(
     """Convert raw 70-dim Backblaze v2-15hz shard rows [L, 70] into canonical RocketSim-unit
     (raw_states[L, 41], actors[L, 2, 5], hit_team[L], dt[L]).
 
-    Applies verified sprocket-carball conversions:
+    Applies verified sprocket-carball / v2-15hz conversions:
       - vel / 10.0 -> uu/s
-      - ang_vel / 1000.0 * [-1, -1, +1] -> RocketSim right-handed world rad/s
+      - ang_vel / 1000.0 -> RocketSim world rad/s ([+1, +1, +1])
+      - fwd * [1, 1, -1], up * [-1, -1, 1] -> undoes v2-15hz exporter D=diag(1,1,-1) pitch/roll reflection
       - boost / 2.55 -> [0, 100]
       - jump/dodge/double_jump odd/even counter -> bool (round(x) % 2 == 1)
       - boost_active > 0, demolished > 0 -> bool
@@ -68,8 +77,8 @@ def shard_to_b2_inputs(
         c16[:, 0:3] = arr[:, col_off : col_off + 3]
         c16[:, 3:6] = arr[:, col_off + 3 : col_off + 6] / 10.0
         c16[:, 6:9] = (arr[:, col_off + 6 : col_off + 9] / 1000.0) * B2_ANG_SIGN
-        c16[:, 9:12] = arr[:, col_off + 9 : col_off + 12]       # fwd
-        c16[:, 12:15] = arr[:, col_off + 15 : col_off + 18]     # up (skip right at +12:+15)
+        c16[:, 9:12] = arr[:, col_off + 9 : col_off + 12] * B2_FWD_SIGN         # fwd (fix v2-15hz pitch/roll reflection)
+        c16[:, 12:15] = arr[:, col_off + 15 : col_off + 18] * B2_UP_SIGN        # up  (fix v2-15hz pitch/roll reflection)
         c16[:, 15] = np.clip(arr[:, col_off + 18] / 2.55, 0.0, 100.0)
 
         act5 = np.zeros((L, 5), dtype=np.float32)

@@ -87,13 +87,23 @@ def sim_kickoff_episode(
     """Replay a kickoff open-loop from stationary spawn and measure ball hit & miss offset."""
     init_arena_from_state(ar, cars, raw41_seg[0], actors_seg[0])
     # Force exact clean kickoff state (stationary ball at exact center, grounded cars, zero hidden timers)
-    b = ar.ball.get_state()
+    b = rs.BallState()
     b.pos = rs.Vec(0.0, 0.0, 92.75)
     b.vel = rs.Vec(0.0, 0.0, 0.0)
     b.ang_vel = rs.Vec(0.0, 0.0, 0.0)
     ar.ball.set_state(b)
     if solo:
         _park_car_away(cars[1 - target_p], 1.0 if target_p == 0 else -1.0)
+
+    target_car_id = cars[target_p].id
+    valid_car_ids = {target_car_id} if solo else {cars[0].id, cars[1].id}
+    touched_by_car = [False]
+
+    def _on_touch(**kw):
+        if kw["car"].id in valid_car_ids:
+            touched_by_car[0] = True
+
+    ar.set_ball_touch_callback(_on_touch)
 
     min_dist = 1e9
     hit_tick = -1
@@ -122,7 +132,7 @@ def sim_kickoff_episode(
             bspd = float(np.linalg.norm(bv))
             if bspd > max_ball_spd:
                 max_ball_spd = bspd
-            if hit_tick < 0 and bspd > 50.0:
+            if hit_tick < 0 and touched_by_car[0]:
                 hit_tick = tot_ticks
                 hit_ball_spd = bspd
             if lat_at_y0 is None and prev_y is not None:
@@ -158,26 +168,46 @@ def sim_shot_approach(
     gt_post_ball_vel: np.ndarray,
     goal_y_sign: float,        # +1.0 for blue attacking +Y, -1.0 for orange attacking -Y
 ) -> dict:
-    """Start `touch_step_k` steps BEFORE a real human shot/goal touch and replay open-loop."""
+    """Start `touch_step_k` steps BEFORE a real human shot/goal touch and replay open-loop.
+
+    Uses RocketSim's real car-specific ball-touch callback and goal-scored callback so
+    unrelated floor/wall bounces or unhit goals are never falsely credited.
+    """
     init_arena_from_state(ar, cars, raw41_seg[0], actors_seg[0])
+
+    target_car_id = cars[target_p].id
+    expected_scoring_team = int(rs.Team.BLUE) if goal_y_sign > 0 else int(rs.Team.ORANGE)
+    touch_flag = [False]
+    goal_flag = [False]
+
+    def _on_touch(**kw):
+        if kw["car"].id == target_car_id:
+            touch_flag[0] = True
+
+    def _on_goal(**kw):
+        if int(kw["team"]) == expected_scoring_team:
+            goal_flag[0] = True
+
+    ar.set_ball_touch_callback(_on_touch)
+    ar.set_goal_score_callback(_on_goal)
 
     min_dist_win = 1e9
     hit = False
     best_ball_vel_after = None
     best_dv = 0.0
     scored = False
+    scored_after_hit = False
 
     prev_bv = raw41_seg[0, 3:6].copy()
-    prev_cp = raw41_seg[0, 9 + 16 * target_p : 12 + 16 * target_p].copy()
-    _ = prev_cp
 
-    # Step through touch window (0 .. touch_step_k + 4) then coast/continue ball flight for up to 2.5s to see if it scores!
+    # Step through touch window then let ball flight complete to check goal callback
     n_action_steps = len(dt_steps)
     for k in range(n_action_steps):
         n_ticks = int(np.clip(round(float(dt_steps[k]) * 120.0), 1, 14))
         cars[0].set_controls(act0[k])
         cars[1].set_controls(act1[k])
         for _ in range(n_ticks):
+            touch_flag[0] = False
             ar.step(1)
             bs = ar.ball.get_state()
             cs = cars[target_p].get_state()
@@ -190,30 +220,31 @@ def sim_shot_approach(
                 min_dist_win = d
 
             dv = float(np.linalg.norm(bv - prev_bv))
-            # A genuine car-to-ball touch: sharp ball vel change while target car is right at ball
-            if d < 230.0 and dv > 120.0 and abs(k - touch_step_k) <= 6:
+            # Genuine RocketSim car-specific touch callback within the shot window
+            if touch_flag[0] and abs(k - touch_step_k) <= 6:
                 hit = True
-                if dv > best_dv:
+                if dv >= best_dv or best_ball_vel_after is None:
                     best_dv = dv
                     best_ball_vel_after = bv.copy()
             prev_bv = bv
 
-            # Check goal entry (standard Soccar goal line |y| > 5120, |x| < 893, z < 642)
-            if (bp[1] * goal_y_sign) > 5120.0 and abs(bp[0]) < 893.0 and bp[2] < 642.0:
+            if goal_flag[0] or ((bp[1] * goal_y_sign) > 5212.75 and abs(bp[0]) < 893.0 and bp[2] < 642.0):
                 scored = True
+                scored_after_hit = hit
                 break
         if scored:
             break
 
-    # If ball was hit and hasn't scored yet, let ball fly out another 1.5s (180 ticks) with parked cars to check if shot was on-target goal!
+    # If shooter touched the ball and hasn't scored yet, let ball fly out another 1.5s (180 ticks)
     if hit and not scored:
         _park_car_away(cars[0], 1.0)
         _park_car_away(cars[1], -1.0)
         for _ in range(180):
             ar.step(1)
             bs = ar.ball.get_state()
-            if (bs.pos.y * goal_y_sign) > 5120.0 and abs(bs.pos.x) < 893.0 and bs.pos.z < 642.0:
+            if goal_flag[0] or ((bs.pos.y * goal_y_sign) > 5212.75 and abs(bs.pos.x) < 893.0 and bs.pos.z < 642.0):
                 scored = True
+                scored_after_hit = True
                 break
 
     angle_deg = None
@@ -226,7 +257,8 @@ def sim_shot_approach(
 
     return {
         "hit": hit,
-        "scored": scored,
+        "scored": scored_after_hit,
+        "any_goal": scored,
         "min_dist_uu": round(min_dist_win, 1),
         "shot_angle_deg": angle_deg,
     }
@@ -323,10 +355,15 @@ def run_split_tests(
 
                     blk = arr[s : s + L]
                     v_rep = valid[s : s + L]
+                    self_team = rep.get("self_team", "blue")
                     t1_rep = top1[s : s + L]
                     tk_ids_rep = topk_ids[s : s + L]
                     tk_prb_rep = topk_probs[s : s + L]
-                    raw41, actors, _, dt = shard_to_b2_inputs(blk, rep.get("self_team", "blue"))
+                    if self_team == "orange":
+                        t1_rep = t1_rep[:, ::-1]
+                        tk_ids_rep = tk_ids_rep[:, ::-1]
+                        tk_prb_rep = tk_prb_rep[:, ::-1]
+                    raw41, actors, _, dt = shard_to_b2_inputs(blk, self_team)
                     kickoff_flag = blk[:, c_idx["env.kickoff"]] > 0
 
                     ball_pos = raw41[:, 0:3]

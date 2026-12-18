@@ -47,6 +47,7 @@ from diagnostics.b2_audit import b2_post
 from diagnostics.gpu_features import _rotation_frame
 from production_b2.b2_features import B2_FWD_SIGN, B2_UP_SIGN
 from production_b2.label_shards import B2Client, GAP_DT_THRESHOLD, INVALID_ACTION
+from production_b2.seq_idm import compute_tile_plan
 
 _, TABLE = read_table(ROOT / "actions_279.csv")
 TABLE = TABLE.astype(np.float32)  # [279, 8]
@@ -201,16 +202,20 @@ def audit_split_layer_a(
     for stem, sc in sidecars:
         ck = sc.get("checkpoint", {})
         ck_fp = ck.get("table_sha256") or ck.get("table_fingerprint") or ""
+        ck_sha = str(ck.get("checkpoint_sha256") or "")[:12]
+        f_rev = sc.get("feature_rev", "legacy")
         sig = (
             f"name={ck.get('name')} | arch={ck.get('arch')} | ep={ck.get('epoch')} | "
-            f"params={ck.get('parameters')} | fp={str(ck_fp)[:12]}"
+            f"params={ck.get('parameters')} | fp={str(ck_fp)[:12]} | rev={f_rev}"
+            + (f" | sha={ck_sha}" if ck_sha else "")
         )
         ckpt_signatures.setdefault(sig, []).append(stem)
 
         issues = []
         if sc.get("perspectives") != ["player", "opponent"]:
             issues.append(f"perspectives={sc.get('perspectives')}")
-        if sc.get("top_k") != 5:
+        tk_val = int(sc.get("top_k", 0))
+        if tk_val < 5 or tk_val > 279:
             issues.append(f"top_k={sc.get('top_k')}")
         if sc.get("invalid_action_sentinel") != int(INVALID_ACTION):
             issues.append(f"sentinel={sc.get('invalid_action_sentinel')}")
@@ -511,9 +516,12 @@ def audit_split_layer_b(
             src_zst = b2.download(f"{src_pref}{stem}.zst", tmp / f"{stem}.zst")
             src_json = b2.download(f"{src_pref}{stem}.json", tmp / f"{stem}.json")
             idm_zst = b2.download(f"{idm_pref}{stem}.idm.npz.zst", tmp / f"{stem}.idm.npz.zst")
+            idm_json = b2.download(f"{idm_pref}{stem}.idm.json", tmp / f"{stem}.idm.json")
 
             try:
                 meta = json.loads(src_json.read_text(encoding="utf-8"))
+                sc = json.loads(idm_json.read_text(encoding="utf-8"))
+                k_exp = int(sc.get("top_k", 5))
                 N, D = int(meta["shape"][0]), int(meta["shape"][1])
                 c_idx = {name: i for i, name in enumerate(meta["feature_names"])}
 
@@ -534,10 +542,10 @@ def audit_split_layer_b(
                     sh_issues.append(f"top1 shape/dtype={top1.shape}/{top1.dtype}")
                 if conf.shape != (N, 2) or conf.dtype != np.float16:
                     sh_issues.append(f"conf shape/dtype={conf.shape}/{conf.dtype}")
-                if topk_ids.shape != (N, 2, 5) or topk_ids.dtype != np.uint16:
-                    sh_issues.append(f"topk_ids shape/dtype={topk_ids.shape}/{topk_ids.dtype}")
-                if topk_probs.shape != (N, 2, 5) or topk_probs.dtype != np.float16:
-                    sh_issues.append(f"topk_probs shape/dtype={topk_probs.shape}/{topk_probs.dtype}")
+                if topk_ids.shape != (N, 2, k_exp) or topk_ids.dtype != np.uint16:
+                    sh_issues.append(f"topk_ids shape/dtype={topk_ids.shape}/{topk_ids.dtype} (expected k={k_exp})")
+                if topk_probs.shape != (N, 2, k_exp) or topk_probs.dtype != np.float16:
+                    sh_issues.append(f"topk_probs shape/dtype={topk_probs.shape}/{topk_probs.dtype} (expected k={k_exp})")
                 if valid.shape != (N,) or valid.dtype != np.bool_:
                     sh_issues.append(f"valid shape/dtype={valid.shape}/{valid.dtype}")
 
@@ -546,6 +554,8 @@ def audit_split_layer_b(
                     sh_issues.append("non-finite conf")
                 if not np.isfinite(topk_probs).all():
                     sh_issues.append("non-finite topk_probs")
+                if valid.any() and (topk_probs[valid].astype(np.float32).sum(axis=-1) <= 0.0).any():
+                    sh_issues.append("zero topk_probs mass on valid row")
 
                 # Valid rows checks
                 v_top1 = top1[valid]
@@ -729,6 +739,18 @@ def audit_split_layer_b(
                         # Pick predicted jump bin within [t, t-1, t+1]
                         pref = "p0" if p == 0 else "p1"
                         for j_i, t_i in enumerate(idx_dr):
+                            df_v, dr_v = float(dv_f[j_i]), float(dv_r[j_i])
+                            if df_v > 280.0 and abs(dr_v) < 160.0:
+                                key_dg, axis_i, sign_req = f"{pref}_fwd", 2, -1
+                            elif df_v < -280.0 and abs(dr_v) < 160.0:
+                                key_dg, axis_i, sign_req = f"{pref}_bck", 2, +1
+                            elif dr_v > 280.0 and abs(df_v) < 160.0:
+                                key_dg, axis_i, sign_req = f"{pref}_rgt", 4, +1
+                            elif dr_v < -280.0 and abs(df_v) < 160.0:
+                                key_dg, axis_i, sign_req = f"{pref}_lft", 4, -1
+                            else:
+                                continue
+                            d = dodge_acc[key_dg]
                             bc = None
                             for k_o in (0, -1, 1):
                                 tk = t_i + k_o
@@ -736,20 +758,12 @@ def audit_split_layer_b(
                                     bc = pr_ctrl[tk]
                                     break
                             if bc is None:
+                                d["missed"] = d.get("missed", 0) + 1
                                 continue
-                            df_v, dr_v = float(dv_f[j_i]), float(dv_r[j_i])
-                            if df_v > 280.0 and abs(dr_v) < 160.0:
-                                d = dodge_acc[f"{pref}_fwd"]
-                                d["n"] += 1; d["ok"] += int(bc[2] < -0.1); d["mean_sum"] += float(bc[2])
-                            elif df_v < -280.0 and abs(dr_v) < 160.0:
-                                d = dodge_acc[f"{pref}_bck"]
-                                d["n"] += 1; d["ok"] += int(bc[2] > 0.1); d["mean_sum"] += float(bc[2])
-                            elif dr_v > 280.0 and abs(df_v) < 160.0:
-                                d = dodge_acc[f"{pref}_rgt"]
-                                d["n"] += 1; d["ok"] += int(bc[4] > 0.1); d["mean_sum"] += float(bc[4])
-                            elif dr_v < -280.0 and abs(df_v) < 160.0:
-                                d = dodge_acc[f"{pref}_lft"]
-                                d["n"] += 1; d["ok"] += int(bc[4] < -0.1); d["mean_sum"] += float(bc[4])
+                            d["n"] += 1
+                            val_c = float(bc[axis_i])
+                            d["ok"] += int((val_c * sign_req) > 0.1)
+                            d["mean_sum"] += val_c
                     gnd_m = live & (pos_z < 40.0) & (up_z > 0.80)
                     air_m = live & (pos_z > 120.0)
                     for r_name, rm in (("ground", gnd_m), ("air", air_m)):
@@ -798,23 +812,28 @@ def audit_split_layer_b(
                             cal_acc[lbl_b]["boost_n"] += int(bf_b.sum())
                             cal_acc[lbl_b]["boost_ok"] += int((boost_gt_next[bf_b] == pr_boost1[bf_b]).sum())
 
-                    # 9. Tile-seam check (replays with long contiguous valid segments >= 512)
+                    # 9. Tile-seam check across ALL contiguous valid segments >= tile_len using exact compute_tile_plan joins
                     if p == 0:
+                        t_len = int(sc.get("tile_len") or 512)
+                        t_ov = int(sc.get("tile_overlap") or 32)
                         for rep in replays:
                             s, L = int(rep["start"]), int(rep["length"])
-                            if s + L > N or L < 600:
+                            if s + L > N or L < t_len + 10:
                                 continue
-                            # Find contiguous valid runs inside replay
                             v_rep = valid[s : s + L]
-                            # Walk seams at local offsets 464 + k*416 inside long runs
-                            # Only check if the entire [s : s+L-1] is valid (fast exact check)
-                            if v_rep[:-1].all():
-                                T_seg = L - 1
-                                seams = list(range(464, T_seg - 2, 416))
+                            padded_v = np.concatenate(([False], v_rep, [False]))
+                            r_starts = np.flatnonzero((~padded_v[:-1]) & padded_v[1:])
+                            r_ends = np.flatnonzero(padded_v[:-1] & (~padded_v[1:]))
+                            for r0, r1 in zip(r_starts.tolist(), r_ends.tolist()):
+                                T_seg = r1 - r0
+                                if T_seg <= t_len:
+                                    continue
+                                plan = compute_tile_plan(T_seg, tile_len=t_len, overlap=t_ov)
+                                # Tile join occurs at s_i + l_cut for every tile after the first
+                                seams = [s_i + l_c for s_i, l_c, _ in plan[1:] if 1 <= s_i + l_c < T_seg]
                                 if seams:
-                                    g_seams = np.array([s + k for k in seams], dtype=np.int64)
-                                    # Compare against interior frames shifted by +200 from each seam
-                                    g_intrs = np.array([s + k - 200 for k in seams], dtype=np.int64)
+                                    g_seams = np.array([s + r0 + k for k in seams], dtype=np.int64)
+                                    g_intrs = np.array([s + r0 + max(1, k - 120) for k in seams], dtype=np.int64)
                                     seam_acc["seam_n"] += len(g_seams)
                                     seam_acc["seam_conf"] += float(conf[g_seams, 0].astype(np.float64).sum())
                                     seam_acc["seam_flip"] += int((top1[g_seams, 0] != top1[g_seams - 1, 0]).sum())
@@ -994,6 +1013,8 @@ def audit_split_layer_b(
     dodge_summary = {
         k: {
             "n": int(v["n"]),
+            "missed": int(v.get("missed", 0)),
+            "miss_rate": round(v.get("missed", 0) / max(v["n"] + v.get("missed", 0), 1), 4),
             "right_sign_rate": round(v["ok"] / max(v["n"], 1), 4),
             "mean_ctrl": round(v["mean_sum"] / max(v["n"], 1), 3),
         }
@@ -1248,6 +1269,8 @@ def main() -> None:
     args.out.write_text(json.dumps(result, indent=2), encoding="utf-8")
     print_summary(result)
     print(f"\nSaved full audit report to {args.out}")
+    if verdict["status"] == "FAIL":
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -92,16 +92,24 @@ def detect_surface_contact(pos: np.ndarray, up: np.ndarray) -> tuple[bool, str]:
 
 
 def init_arena_from_state(ar, cars, s41: np.ndarray, actors_row: np.ndarray) -> None:
-    """Initialize RocketSim ball + both cars from a single real human frame."""
-    b = ar.ball.get_state()
+    """Initialize RocketSim ball + both cars cleanly from a single real human frame.
+
+    Constructs fresh BallState / CarState instances (and resets boost pads) so zero
+    hidden state (last_controls.jump, flip_rel_torque, air timers, pad cooldowns)
+    can leak from prior rollouts or candidate evaluations.
+    """
+    b = rs.BallState()
     b.pos = rs.Vec(float(s41[0]), float(s41[1]), float(s41[2]))
     b.vel = rs.Vec(float(s41[3]), float(s41[4]), float(s41[5]))
     b.ang_vel = rs.Vec(float(s41[6]), float(s41[7]), float(s41[8]))
     ar.ball.set_state(b)
 
+    for pad in ar.get_boost_pads():
+        pad.set_state(rs.BoostPadState())
+
     for p in range(2):
         off = 9 + 16 * p
-        cs = cars[p].get_state()
+        cs = rs.CarState()
         pos = s41[off : off + 3]
         vel = s41[off + 3 : off + 6]
         ang = s41[off + 6 : off + 9]
@@ -128,11 +136,16 @@ def init_arena_from_state(ar, cars, s41: np.ndarray, actors_row: np.ndarray) -> 
         cs.has_flipped = bool(actors_row[p, 1] > 0.5)
         cs.jump_time = 0.0
         cs.flip_time = 0.0
+        cs.air_time = 0.0
+        cs.air_time_since_jump = 0.0
         cs.handbrake_val = 0.0
         cs.is_supersonic = bool(float(np.linalg.norm(vel)) >= 2200.0)
         cs.supersonic_time = 0.0
         cs.is_auto_flipping = False
+        cs.is_demoed = False
+        cs.last_controls = rs.CarControls()
         cars[p].set_state(cs)
+        cars[p].set_controls(RS_COAST)
 
 
 def _read_car_snapshot(car) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
@@ -442,10 +455,17 @@ def run_split_drift(
 
                     blk = arr[s : s + L]
                     v_rep = valid[s : s + L]
+                    self_team = rep.get("self_team", "blue")
                     t1_rep = top1[s : s + L]
                     tk_ids_rep = topk_ids[s : s + L]
                     tk_prb_rep = topk_probs[s : s + L]
-                    raw41, actors, _, dt = shard_to_b2_inputs(blk, rep.get("self_team", "blue"))
+                    # Saved labels are player-first (col 0 = player, col 1 = opponent),
+                    # while raw41/cars are blue-first (0 = blue, 1 = orange).
+                    if self_team == "orange":
+                        t1_rep = t1_rep[:, ::-1]
+                        tk_ids_rep = tk_ids_rep[:, ::-1]
+                        tk_prb_rep = tk_prb_rep[:, ::-1]
+                    raw41, actors, _, dt = shard_to_b2_inputs(blk, self_team)
                     kickoff = blk[:, c_idx["env.kickoff"]] > 0
 
                     # Alternate player (0) and opponent (1) anchors within each replay
@@ -544,9 +564,10 @@ def run_split_drift(
                                 )
                                 oracle_done += 1
 
+                            is_player_car = (p == 0) if self_team == "blue" else (p == 1)
                             records.append({
                                 "shard": stem,
-                                "persp": "player" if p == 0 else "opponent",
+                                "persp": "player" if is_player_car else "opponent",
                                 "regime": "ground" if surf in ("floor", "wall", "ceiling") else "air",
                                 "surf": surf,
                                 "arms": arms,

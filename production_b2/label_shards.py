@@ -47,8 +47,8 @@ if str(ROOT) not in sys.path:
 from actions import N_CLASSES, read_table, table_fingerprint
 from diagnostics.b2_audit import b2_authorize, b2_download, b2_post, load_env
 from diagnostics.gpu_models import IDMTransformer
-from production_b2.b2_features import B2_FEATURE_DIM, extract_b2_features, shard_to_b2_inputs
-from production_b2.seq_idm import SeqIDM
+from production_b2.b2_features import B2_FEATURE_DIM, B2_FEATURE_REV, extract_b2_features, shard_to_b2_inputs
+from production_b2.seq_idm import SeqIDM, compute_tile_plan
 
 DEFAULT_CKPT = ROOT / "runs" / "production_b2" / "models" / "prod_b2_seq_6m" / "best_ema_compat.pt"
 INVALID_ACTION = np.uint16(65535)
@@ -306,7 +306,7 @@ class FastBoundaryCore(nn.Module):
 
 
 class _SeqTopKWrapper(nn.Module):
-    """Wrap SeqIDM so fast fp16 Top-K + shifted softmax run inside the compiled graph on GPU."""
+    """Wrap SeqIDM so Top-K + FP32 shifted softmax run inside the compiled graph on GPU."""
 
     def __init__(self, seq_model: SeqIDM, top_k: int):
         super().__init__()
@@ -314,12 +314,59 @@ class _SeqTopKWrapper(nn.Module):
         self.top_k = top_k
 
     def forward(self, x: torch.Tensor, padding: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-        logits = self.seq_model(x, padding)
-        vals, idxs = torch.topk(logits, k=self.top_k, dim=-1)
+        logits_f = self.seq_model(x, padding).float()
+        vals, idxs = torch.topk(logits_f, k=self.top_k, dim=-1)
         mx = vals[..., :1]
-        denom = torch.exp(logits - mx).sum(dim=-1, keepdim=True, dtype=torch.float32)
-        probs = (torch.exp((vals - mx).float()) / denom).to(torch.float16)
+        denom = torch.exp(logits_f - mx).sum(dim=-1, keepdim=True)
+        probs = (torch.exp(vals - mx) / denom).to(torch.float16)
         return idxs.to(torch.int16), probs
+
+
+def segment_replay_spans(blk: np.ndarray) -> list[tuple[int, int]]:
+    """Return clean contiguous [a, b) spans (b - a >= 2) within a single replay block [L, 70].
+
+    Cuts out non-finite rows and degenerate non-demolished orientations, and splits on:
+      - dt > GAP_DT_THRESHOLD or dt < 0
+      - goal score changes (blue_score / orange_score)
+      - kickoff reset entry (kickoff 0 -> 1; preserves continuous kickoff drive 1 -> 0)
+      - physical teleports (ball jump > 1200 uu or live car jump > 800 uu in one frame)
+    """
+    L = len(blk)
+    if L < 2:
+        return []
+    bf = blk.astype(np.float32, copy=False)
+    row_ok = np.isfinite(bf).all(axis=1)
+    p_demo = bf[:, 34] > 0.0
+    o_demo = bf[:, 60] > 0.0
+    p_fn = np.linalg.norm(bf[:, 19:22], axis=1)
+    p_un = np.linalg.norm(bf[:, 25:28], axis=1)
+    o_fn = np.linalg.norm(bf[:, 45:48], axis=1)
+    o_un = np.linalg.norm(bf[:, 51:54], axis=1)
+    row_ok &= (p_demo | ((p_fn > 0.5) & (p_un > 0.5))) & (o_demo | ((o_fn > 0.5) & (o_un > 0.5)))
+
+    spans: list[tuple[int, int]] = []
+    # Find contiguous runs of row_ok
+    padded = np.concatenate(([False], row_ok, [False]))
+    starts = np.flatnonzero((~padded[:-1]) & padded[1:])
+    ends = np.flatnonzero(padded[:-1] & (~padded[1:]))
+    for r0, r1 in zip(starts.tolist(), ends.tolist()):
+        if r1 - r0 < 2:
+            continue
+        sub = bf[r0:r1]
+        dt = sub[:, 69]
+        bad_dt = (dt[1:] > GAP_DT_THRESHOLD) | (dt[1:] < 0.0)
+        score_jump = (sub[1:, 65] != sub[:-1, 65]) | (sub[1:, 66] != sub[:-1, 66])
+        kickoff_reset = (sub[:-1, 68] == 0.0) & (sub[1:, 68] > 0.0)
+        ball_tp = np.linalg.norm(sub[1:, 0:3] - sub[:-1, 0:3], axis=1) > 1200.0
+        p_live = (~(sub[:-1, 34] > 0.0)) & (~(sub[1:, 34] > 0.0))
+        o_live = (~(sub[:-1, 60] > 0.0)) & (~(sub[1:, 60] > 0.0))
+        p_tp = p_live & (np.linalg.norm(sub[1:, 10:13] - sub[:-1, 10:13], axis=1) > 800.0)
+        o_tp = o_live & (np.linalg.norm(sub[1:, 36:39] - sub[:-1, 36:39], axis=1) > 800.0)
+        cuts = [0] + (np.flatnonzero(bad_dt | score_jump | kickoff_reset | ball_tp | p_tp | o_tp) + 1).tolist() + [r1 - r0]
+        for a, b in zip(cuts[:-1], cuts[1:]):
+            if b - a >= 2:
+                spans.append((r0 + a, r0 + b))
+    return spans
 
 
 def _extract_replay_batch_proc(args_tuple: tuple[np.ndarray, list[tuple[int, int, str]]]) -> list[tuple[int, np.ndarray, bool]]:
@@ -329,17 +376,16 @@ def _extract_replay_batch_proc(args_tuple: tuple[np.ndarray, list[tuple[int, int
     for g_start, rel_start, length, self_team in rep_specs:
         if length < 2:
             continue
+        if self_team not in ("blue", "orange"):
+            raise ValueError(f"Expected self_team in ('blue', 'orange'), got {self_team!r}")
         blk = chunk_arr[rel_start : rel_start + length]
-        dt = blk[:, 69].astype(np.float32)
-        gap_idx = np.flatnonzero(dt[1:] > GAP_DT_THRESHOLD) + 1
-        cuts = [0] + gap_idx.tolist() + [length]
         swap_po = self_team != "blue"
-        for a, b in zip(cuts[:-1], cuts[1:]):
-            if b - a < 2:
-                continue
+        for a, b in segment_replay_spans(blk):
             sub = blk[a:b]
             raw41, actors, hit_team, sub_dt = shard_to_b2_inputs(sub, self_team)
             feats = extract_b2_features(raw41, actors, hit_team, sub_dt, quantize_b2=False).astype(np.float16)
+            if not np.isfinite(feats).all():
+                raise ValueError(f"Non-finite features detected at global row {g_start + a}")
             out.append((g_start + a, feats, swap_po))
     return out
 
@@ -368,6 +414,7 @@ class ShardLabeler:
         self.n_persp = 2 if self.perspectives == "both" else 1
         assert 1 <= self.top_k <= N_CLASSES
 
+        ck_sha256 = hashlib.sha256(self.ckpt_path.read_bytes()).hexdigest()
         ck = torch.load(self.ckpt_path, map_location="cpu", weights_only=True)
         assert ck["table_sha256"] == TABLE_FINGERPRINT, "Checkpoint table SHA-256 mismatch!"
         self.arch = ck.get("arch", "transformer")
@@ -378,6 +425,7 @@ class ShardLabeler:
             "epoch": int(ck.get("epoch", -1)),
             "parameters": int(ck.get("parameters", 0)),
             "table_sha256": ck["table_sha256"],
+            "checkpoint_sha256": ck_sha256,
         }
 
         dtype = torch.float16 if device.type == "cuda" else torch.float32
@@ -393,7 +441,8 @@ class ShardLabeler:
             else:
                 self.batch_size = int(batch_size)
             self.tile_len = 512
-            self.overlap = 32
+            receptive_field = 4 + int(ck["layers"]) * int(ck.get("band_radius", 16))
+            self.overlap = min(receptive_field, (self.tile_len - 64) // 2)
             seq_m = SeqIDM(
                 in_dim=int(ck["in_dim"]),
                 width=int(ck["width"]),
@@ -457,18 +506,17 @@ class ShardLabeler:
         L = len(blk)
         if L < 2:
             return []
-        dt = blk[:, 69].astype(np.float32)
-        gap_idx = np.flatnonzero(dt[1:] > GAP_DT_THRESHOLD) + 1
-        cuts = [0] + gap_idx.tolist() + [L]
+        if self_team not in ("blue", "orange"):
+            raise ValueError(f"Expected self_team in ('blue', 'orange'), got {self_team!r}")
         swap_po = self_team != "blue"
 
         segs: list[tuple[int, np.ndarray, bool]] = []
-        for a, b in zip(cuts[:-1], cuts[1:]):
-            if b - a < 2:
-                continue
+        for a, b in segment_replay_spans(blk):
             sub = blk[a:b]
             raw41, actors, hit_team, sub_dt = shard_to_b2_inputs(sub, self_team)
             feats = extract_b2_features(raw41, actors, hit_team, sub_dt, quantize_b2=False).astype(np.float16)
+            if not np.isfinite(feats).all():
+                raise ValueError(f"Non-finite features detected at global row {start_row + a}")
             segs.append((start_row + a, feats, swap_po))
         return segs
 
@@ -506,13 +554,7 @@ class ShardLabeler:
             for src_p, dst_col in persp_pairs:
                 seq = f[:, src_p, :]  # [T, 106] float16
                 if T >= L_tile:
-                    starts = list(range(0, T - L_tile + 1, stride))
-                    if starts[-1] + L_tile < T:
-                        starts.append(T - L_tile)
-                    n_st = len(starts)
-                    for idx_s, s in enumerate(starts):
-                        l_cut = 0 if idx_s == 0 else ov
-                        r_cut = L_tile if idx_s == n_st - 1 else L_tile - ov
+                    for s, l_cut, r_cut in compute_tile_plan(T, tile_len=L_tile, overlap=ov):
                         long_tiles.append(seq[s : s + L_tile])
                         long_meta.append((g_start, dst_col, s, l_cut, r_cut))
                 else:
@@ -811,8 +853,14 @@ class ShardLabeler:
                         flush=True,
                     )
 
-        assert not np.isnan(out_conf).any(), "NaN detected in confidence scores!"
+        assert np.isfinite(out_conf).all(), "Non-finite value detected in confidence scores!"
         valid_n = int(out_valid.sum())
+        if valid_n > 0:
+            assert (out_top1[out_valid] < N_CLASSES).all(), "Out-of-range top1 ID on valid row!"
+            if out_topk_ids is not None and out_topk_probs is not None:
+                assert (out_topk_ids[out_valid] < N_CLASSES).all(), "Out-of-range topk_ids on valid row!"
+                assert np.isfinite(out_topk_probs[out_valid]).all(), "Non-finite topk_probs on valid row!"
+                assert (out_topk_probs[out_valid].astype(np.float32).sum(axis=-1) > 0.0).all(), "Zero top-k probability mass on valid row!"
         c_idx = {n: i for i, n in enumerate(meta["feature_names"])}
         live_mask = (
             out_valid
@@ -847,6 +895,9 @@ class ShardLabeler:
             "top_k": self.top_k,
             "invalid_action_sentinel": int(INVALID_ACTION),
             "gap_dt_threshold": GAP_DT_THRESHOLD,
+            "feature_rev": B2_FEATURE_REV,
+            "tile_len": int(getattr(self, "tile_len", 0)),
+            "tile_overlap": int(getattr(self, "overlap", 0)),
             "checkpoint": self.ck_meta,
             "telemetry": {
                 "mean_confidence_player": round(mean_conf, 4),
@@ -1127,7 +1178,7 @@ def main() -> None:
             if only_set is not None and stem not in only_set:
                 continue
             if not args.overwrite:
-                if up_pref and f"{up_pref}{stem}.idm.json" in existing_remote:
+                if up_pref and f"{up_pref}{stem}.idm.json" in existing_remote and f"{up_pref}{stem}.idm.npz.zst" in existing_remote:
                     continue
                 if not up_pref and (args.out_dir / f"{stem}.idm.json").is_file() and (args.out_dir / f"{stem}.idm.npz.zst").is_file():
                     continue
@@ -1203,7 +1254,7 @@ def main() -> None:
         out_zst = args.out_dir / f"{stem}.idm.npz.zst"
         out_json = args.out_dir / f"{stem}.idm.json"
         if not args.overwrite:
-            if up_pref and f"{up_pref}{stem}.idm.json" in existing_remote:
+            if up_pref and f"{up_pref}{stem}.idm.json" in existing_remote and f"{up_pref}{stem}.idm.npz.zst" in existing_remote:
                 continue
             if not up_pref and out_json.is_file() and out_zst.is_file():
                 continue
@@ -1213,7 +1264,8 @@ def main() -> None:
     if args.max_shards > 0:
         todo = todo[: args.max_shards]
 
-    tmp_cache = args.out_dir / f"_tmp_download_w{args.worker_id}"
+    pref_tag = hashlib.sha1(prefix.encode("utf-8")).hexdigest()[:8]
+    tmp_cache = args.out_dir / f"_tmp_download_{pref_tag}_w{args.worker_id}"
     tmp_cache.mkdir(parents=True, exist_ok=True)
     print(
         f"Worker {args.worker_id}/{args.num_workers}: {len(todo):,} shards to label "

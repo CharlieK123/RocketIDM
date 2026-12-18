@@ -6,7 +6,8 @@ Works 100% identically on:
 
 Key verified Backblaze properties handled natively:
   - Exact raw-unit sprocket-carball float16 quantization (no fragile sub-unit dp channels)
-  - Verified ang_vel sign alignment: Backblaze ang_vel/1000 * [-1, -1, +1] == RocketSim ang_vel
+  - Verified coordinate alignment: raw v2-15hz ang_vel/1000 is already RocketSim [+1, +1, +1],
+    while raw car (fwd, right, up) has exporter reflection D = diag(1, 1, -1) (repaired in shard_to_b2_inputs).
   - Asynchronous ~12 Hz car ReplicatedRBState (~19% frozen car rows, ~10-11 tick actual updates):
     computes exact dt_car between real car RBState updates and normalizes acceleration/spin/rotation
     deltas to a canonical 15 Hz rate!
@@ -43,6 +44,7 @@ B2_FWD_SIGN = np.array([1.0, 1.0, -1.0], dtype=np.float32)
 B2_UP_SIGN = np.array([-1.0, -1.0, 1.0], dtype=np.float32)
 
 B2_FEATURE_DIM = 106
+B2_FEATURE_REV = "v2_drd_fix_ov100"
 
 
 def shard_to_b2_inputs(
@@ -60,12 +62,14 @@ def shard_to_b2_inputs(
       - jump/dodge/double_jump odd/even counter -> bool (round(x) % 2 == 1)
       - boost_active > 0, demolished > 0 -> bool
     """
+    if self_team not in ("blue", "orange"):
+        raise ValueError(f"Expected self_team in ('blue', 'orange'), got {self_team!r}")
     arr = shard_rows.astype(np.float32, copy=False)
     L = len(arr)
     raw41 = np.zeros((L, 41), dtype=np.float32)
     actors = np.zeros((L, 2, 5), dtype=np.float32)
 
-    # Ball: pos[0:3], vel[3:6]/10, ang_vel[6:9]/1000 * [-1,-1,+1]
+    # Ball: pos[0:3], vel[3:6]/10, ang_vel[6:9]/1000 * [+1,+1,+1]
     raw41[:, 0:3] = arr[:, 0:3]
     raw41[:, 3:6] = arr[:, 3:6] / 10.0
     raw41[:, 6:9] = (arr[:, 6:9] / 1000.0) * B2_ANG_SIGN
@@ -134,7 +138,8 @@ def _detect_car_rb_updates_and_dt(
     rb_updated = (dp_mag > 0.01) | (dv_mag > 0.1) | (dw_mag > 0.002) | (df_mag > 0.002)
 
     # Vectorized exact equivalent of the per-step accumulator (50x faster than Python loop)
-    gap = (env_dt_step > 0.25) | (env_dt_step < 0.0)
+    # Treat non-finite, negative, or >0.25s dt as a gap so a single NaN cannot poison cumsum.
+    gap = (~np.isfinite(env_dt_step)) | (env_dt_step > 0.25) | (env_dt_step < 0.0)
     dt_clean = np.where(gap, 0.0, env_dt_step).astype(np.float64)
     csum = np.cumsum(dt_clean)  # [T]
 
@@ -195,7 +200,8 @@ def extract_b2_features(
     # On frozen car rows (rb_updated == False), dv/dw/rot are 0 and rb_updated=0 tells the Transformer to interpolate.
     dt_eff = np.where(rb_updated, dt_car, NOMINAL_DT)[..., None]  # [T, 2, 1]
     rate_scale = (NOMINAL_DT / np.maximum(dt_eff, 1.0 / 120.0)).astype(np.float32)  # [T, 2, 1]
-    env_dt_eff = np.clip(env_dt_step, 1.0 / 120.0, 0.25)[:, None, None]  # [T, 1, 1]
+    env_dt_safe = np.where(np.isfinite(env_dt_step), env_dt_step, NOMINAL_DT)
+    env_dt_eff = np.clip(env_dt_safe, 1.0 / 120.0, 0.25)[:, None, None]  # [T, 1, 1]
     env_rate_scale = (NOMINAL_DT / env_dt_eff).astype(np.float32)
 
     dv_raw = v_b - v_a
@@ -376,10 +382,10 @@ def extract_b2_features(
 
     rb_self = rb_updated.astype(np.float32)[..., None]
     rb_opp = rb_updated[:, ::-1].astype(np.float32)[..., None]
-    env_dt_norm = np.broadcast_to((np.clip(env_dt_step, 0.0, 0.25) / NOMINAL_DT)[:, None, None], (T, 2, 1))
+    env_dt_norm = np.broadcast_to((np.clip(env_dt_safe, 0.0, 0.25) / NOMINAL_DT)[:, None, None], (T, 2, 1))
     dt_car_norm = (dt_car / NOMINAL_DT)[..., None]
-    is_dup_row = np.broadcast_to((env_dt_step < 0.01)[:, None, None].astype(np.float32), (T, 2, 1))
-    is_gap_row = np.broadcast_to((env_dt_step > 0.20)[:, None, None].astype(np.float32), (T, 2, 1))
+    is_dup_row = np.broadcast_to((env_dt_safe < 0.01)[:, None, None].astype(np.float32), (T, 2, 1))
+    is_gap_row = np.broadcast_to(((~np.isfinite(env_dt_step)) | (env_dt_step > 0.20))[:, None, None].astype(np.float32), (T, 2, 1))
 
     b2_meta = np.concatenate(
         [

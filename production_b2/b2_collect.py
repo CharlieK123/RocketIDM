@@ -71,17 +71,37 @@ def extract_actor_flags(engine: RocketSimEngine, applied_controls: np.ndarray, l
       hit_team int: 0=blue, 1=orange
     """
     cars = (engine._cars[AGENTS[0]], engine._cars[AGENTS[1]])
+    arena_tick = int(engine._arena.tick_count)
+    dj_starts = getattr(engine, "_b2_dj_start_tick", None)
+    if dj_starts is None:
+        dj_starts = [None, None]
+        engine._b2_dj_start_tick = dj_starts
+
     out = np.zeros((2, 5), dtype=np.uint8)
     hit_team = last_hit_team
+    best_hit_tick = -1
     for p, car in enumerate(cars):
         s = car.get_state()
         out[p, 0] = 1 if s.is_jumping else 0
         out[p, 1] = 1 if s.is_flipping else 0
-        out[p, 2] = 1 if (s.has_double_jumped and s.air_time_since_jump < 0.25) else 0
+        if s.has_double_jumped:
+            if dj_starts[p] is None or arena_tick < dj_starts[p]:
+                dj_starts[p] = arena_tick
+            # Rocket League double_jump_active stays active for ~0.20s (24 ticks) from 2nd jump onset,
+            # regardless of how long air_time_since_jump was since the first jump.
+            out[p, 2] = 1 if (arena_tick - dj_starts[p] < 24) else 0
+        else:
+            dj_starts[p] = None
+            out[p, 2] = 0
         out[p, 3] = 1 if (applied_controls[p, 6] > 0.5 and s.boost > 0.0) else 0
         out[p, 4] = 1 if s.is_demoed else 0
-        if s.ball_hit_info.is_valid and s.ball_hit_info.tick_count_when_hit >= engine.state.tick_count - 2:
-            hit_team = p
+        if s.ball_hit_info.is_valid:
+            ht = int(s.ball_hit_info.tick_count_when_hit)
+            # Compare on RocketSim's lifetime arena clock (not episode-local RLGym tick_count)
+            # and credit the most recent valid hit across both cars.
+            if arena_tick - 2 <= ht <= arena_tick and ht >= best_hit_tick:
+                best_hit_tick = ht
+                hit_team = p
     return out, hit_team
 
 

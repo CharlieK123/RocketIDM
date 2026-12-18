@@ -92,16 +92,23 @@ def detect_surface_contact(pos: np.ndarray, up: np.ndarray) -> tuple[bool, str]:
 
 
 def set_arena_fast(ar, cars, s41: np.ndarray, actors_row: np.ndarray) -> None:
-    """Fast in-place state restoration for ball + 2 cars with proper surface contact."""
-    b = ar.ball.get_state()
+    """Clean in-place state restoration for ball + 2 cars using fresh BallState/CarState.
+
+    Avoids hidden-state contamination (last_controls.jump, flip_rel_torque, air timers, pads)
+    across repeated candidate evaluations.
+    """
+    b = rs.BallState()
     b.pos = rs.Vec(float(s41[0]), float(s41[1]), float(s41[2]))
     b.vel = rs.Vec(float(s41[3]), float(s41[4]), float(s41[5]))
     b.ang_vel = rs.Vec(float(s41[6]), float(s41[7]), float(s41[8]))
     ar.ball.set_state(b)
 
+    for pad in ar.get_boost_pads():
+        pad.set_state(rs.BoostPadState())
+
     for p in range(2):
         off = 9 + 16 * p
-        cs = cars[p].get_state()
+        cs = rs.CarState()
         pos = s41[off : off + 3]
         vel = s41[off + 3 : off + 6]
         ang = s41[off + 6 : off + 9]
@@ -128,11 +135,16 @@ def set_arena_fast(ar, cars, s41: np.ndarray, actors_row: np.ndarray) -> None:
         cs.has_flipped = bool(actors_row[p, 1] > 0.5)
         cs.jump_time = 0.0
         cs.flip_time = 0.0
+        cs.air_time = 0.0
+        cs.air_time_since_jump = 0.0
         cs.handbrake_val = 0.0
         cs.is_supersonic = bool(float(np.linalg.norm(vel)) >= 2200.0)
         cs.supersonic_time = 0.0
         cs.is_auto_flipping = False
+        cs.is_demoed = False
+        cs.last_controls = rs.CarControls()
         cars[p].set_state(cs)
+        cars[p].set_controls(RS_COAST)
 
 
 def estimate_update_ticks(

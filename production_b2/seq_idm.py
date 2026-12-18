@@ -110,6 +110,41 @@ class RoPEBandedBlock(nn.Module):
         return h
 
 
+def compute_tile_plan(T: int, tile_len: int = 512, overlap: int = 100) -> list[tuple[int, int, int]]:
+    """Return disjoint-ownership (start, l_cut, r_cut) tile plan covering [0, T).
+
+    Uses midpoint ownership between adjacent overlapping tiles so:
+      - Every output index in [0, T) is written exactly once (zero overwrites, zero gaps).
+      - Every interior row receives >= `overlap` rows of context on both sides
+        (exact receptive field for 6-layer band=16 SeqIDM is 1+2+6*16+1 = 100 rows/side).
+    """
+    if T <= tile_len:
+        return [(0, 0, T)]
+    stride = tile_len - 2 * overlap
+    if stride <= 0:
+        raise ValueError(f"tile_len ({tile_len}) must be > 2*overlap ({2 * overlap})")
+    starts = list(range(0, T - tile_len + 1, stride))
+    if starts[-1] + tile_len < T:
+        starts.append(T - tile_len)
+    n_st = len(starts)
+    plan: list[tuple[int, int, int]] = []
+    for i, s in enumerate(starts):
+        if i == 0:
+            l_cut = 0
+        else:
+            prev_end = starts[i - 1] + tile_len
+            mid = (s + prev_end) // 2
+            l_cut = mid - s
+        if i == n_st - 1:
+            r_cut = tile_len
+        else:
+            next_s = starts[i + 1]
+            mid = (next_s + s + tile_len) // 2
+            r_cut = mid - s
+        plan.append((s, l_cut, r_cut))
+    return plan
+
+
 class SeqIDM(nn.Module):
     """1-Pass Full-Sequence Bidirectional RoPE Conv+Transformer IDM."""
 
@@ -224,11 +259,11 @@ class SeqIDM(nn.Module):
         self,
         seq_feats: torch.Tensor,
         tile_len: int = 512,
-        overlap: int = 32,
+        overlap: int = 100,
         batch_tiles: int = 64,
     ) -> torch.Tensor:
         """Predict logits [T, 279] for an arbitrary-length contiguous segment [T, in_dim]
-        using overlapping tiles (exact zero boundary-bleed, O(T) speed!).
+        using overlapping tiles with full receptive-field margin and midpoint ownership.
         """
         T = seq_feats.shape[0]
         device = seq_feats.device
@@ -237,20 +272,11 @@ class SeqIDM(nn.Module):
             lg = self.forward(seq_feats.to(dtype).unsqueeze(0), padding=None)[0]
             return lg
 
-        stride = tile_len - 2 * overlap
-        assert stride > 0
-        # Build tile starts covering [0, T)
-        starts = list(range(0, max(1, T - tile_len + 1), stride))
-        if starts[-1] + tile_len < T:
-            starts.append(T - tile_len)
-
-        tiles = torch.stack([seq_feats[s : s + tile_len] for s in starts], dim=0).to(dtype)
+        plan = compute_tile_plan(T, tile_len=tile_len, overlap=overlap)
+        tiles = torch.stack([seq_feats[s : s + tile_len] for s, _, _ in plan], dim=0).to(dtype)
         out = torch.empty((T, N_CLASSES), device=device, dtype=dtype)
-        for bi in range(0, len(starts), batch_tiles):
+        for bi in range(0, len(plan), batch_tiles):
             lg_b = self.forward(tiles[bi : bi + batch_tiles], padding=None)
-            for j, s in enumerate(starts[bi : bi + batch_tiles]):
-                g_idx = bi + j
-                l_cut = 0 if g_idx == 0 else overlap
-                r_cut = tile_len if g_idx == len(starts) - 1 else tile_len - overlap
+            for j, (s, l_cut, r_cut) in enumerate(plan[bi : bi + batch_tiles]):
                 out[s + l_cut : s + r_cut] = lg_b[j, l_cut:r_cut]
         return out
